@@ -8,7 +8,6 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -31,12 +30,15 @@ import com.jtspringproject.JtSpringProject.support.PostgresTestBase;
 @ActiveProfiles("test")
 class CartIntegrationTest extends PostgresTestBase {
 
-	@Autowired
-	private cartService cartService;
-	@Autowired
-	private AddressService addressService;
-	@Autowired
-	private JdbcTemplate jdbc;
+	private final cartService cartService;
+	private final AddressService addressService;
+	private final JdbcTemplate jdbc;
+
+	CartIntegrationTest(cartService cartService, AddressService addressService, JdbcTemplate jdbc) {
+		this.cartService = cartService;
+		this.addressService = addressService;
+		this.jdbc = jdbc;
+	}
 
 	private int customerId;
 	private int firstProductId;

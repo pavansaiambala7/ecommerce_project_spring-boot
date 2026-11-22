@@ -13,7 +13,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -58,10 +57,13 @@ class OrderConcurrencyTest extends PostgresTestBase {
 	/** Marks the rows these tests create, so cleanup can find exactly them. */
 	private static final String MARKER_PINCODE = "560099";
 
-	@Autowired
-	private OrderService orderService;
-	@Autowired
-	private JdbcTemplate jdbc;
+	private final OrderService orderService;
+	private final JdbcTemplate jdbc;
+
+	OrderConcurrencyTest(OrderService orderService, JdbcTemplate jdbc) {
+		this.orderService = orderService;
+		this.jdbc = jdbc;
+	}
 
 	private int customerId;
 	private int productId;

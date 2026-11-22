@@ -14,7 +14,6 @@ import java.util.zip.GZIPOutputStream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -46,20 +45,25 @@ class StorefrontIntegrationTest extends PostgresTestBase {
 	private static final String HEADER = "external_id,name,description,image,price,mrp,quantity,weight,brand,"
 			+ "rating,rating_count,category_name\n";
 
-	@Autowired
-	private CatalogueImportService importService;
-	@Autowired
-	private SuggestionService suggestionService;
-	@Autowired
-	private CatalogueSearchService searchService;
-	@Autowired
-	private StorefrontService storefrontService;
-	@Autowired
-	private AddressService addressService;
-	@Autowired
-	private cartService cartService;
-	@Autowired
-	private JdbcTemplate jdbc;
+	private final CatalogueImportService importService;
+	private final SuggestionService suggestionService;
+	private final CatalogueSearchService searchService;
+	private final StorefrontService storefrontService;
+	private final AddressService addressService;
+	private final cartService cartService;
+	private final JdbcTemplate jdbc;
+
+	StorefrontIntegrationTest(CatalogueImportService importService, SuggestionService suggestionService,
+			CatalogueSearchService searchService, StorefrontService storefrontService,
+			AddressService addressService, cartService cartService, JdbcTemplate jdbc) {
+		this.importService = importService;
+		this.suggestionService = suggestionService;
+		this.searchService = searchService;
+		this.storefrontService = storefrontService;
+		this.addressService = addressService;
+		this.cartService = cartService;
+		this.jdbc = jdbc;
+	}
 
 	@AfterEach
 	void cleanUp() {
