@@ -21,8 +21,11 @@
 		<jjwt.version>0.12.6</jjwt.version>
 		<!-- Overrides the version managed by Spring Boot 3.2.5 (1.19.7), whose
 		     docker-java client negotiates an API version that Docker 29+ rejects
-		     with HTTP 400 on /info. -->
-		<testcontainers.version>1.20.6</testcontainers.version>
+		     with HTTP 400 on /info. 1.20.6 moved that failure rather than fixing
+		     it: against Docker 29.7 it finds no daemon at all and every
+		     container-backed test dies in static initialisation with "Could not
+		     find a valid Docker environment". -->
+		<testcontainers.version>1.21.4</testcontainers.version>
 	</properties>
 	<dependencies>
 
@@ -51,6 +54,11 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-actuator</artifactId>
+		</dependency>
+
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-aop</artifactId>
 		</dependency>
 
 		<dependency>
