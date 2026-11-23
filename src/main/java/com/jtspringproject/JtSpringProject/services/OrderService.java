@@ -109,10 +109,34 @@ public class OrderService {
         return orderDao.findByCustomerIdOrderByCreatedAtDesc(userId);
     }
 
+    /**
+     * Moves an order to a new status, refusing moves that are not legal.
+     *
+     * <p>Loads the items because leaving a stock-holding status has to return
+     * the units. Without that, marking a paid order REFUNDED through this
+     * method released the money and kept the stock reserved forever - the
+     * cancel path restored it, this one did not, and they disagreed about the
+     * same question.
+     */
     @Transactional
     public Order updateOrderStatus(int orderId, Order.OrderStatus newStatus) {
-        Order order = orderDao.findById(orderId)
+        Order order = orderDao.findWithItemsById(orderId)
                 .orElseThrow(() -> ResourceNotFoundException.of("Order", orderId));
+        Order.OrderStatus current = order.getStatus();
+
+        // Re-sending the status an order already has is not an error; a retried
+        // request should not fail merely because the first one worked.
+        if (current == newStatus) {
+            return order;
+        }
+        if (!current.canTransitionTo(newStatus)) {
+            throw new BusinessRuleException(
+                    "An order cannot move from " + current + " to " + newStatus + ".");
+        }
+        if (current.holdsStock() && !newStatus.holdsStock()) {
+            restoreStock(order);
+        }
+
         order.setStatus(newStatus);
         return orderDao.save(order);
     }
@@ -143,7 +167,12 @@ public class OrderService {
             throw new BusinessRuleException("Order is already " + order.getStatus() + ".");
         }
 
-        restoreStock(order);
+        // Only when the order still holds its units. A FAILED order released
+        // them when the payment failed, and restoring again here would credit
+        // the catalogue twice for stock it only ever took once.
+        if (order.getStatus().holdsStock()) {
+            restoreStock(order);
+        }
         order.setStatus(Order.OrderStatus.CANCELLED);
         return orderDao.save(order);
     }

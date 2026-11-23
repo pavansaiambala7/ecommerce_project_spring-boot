@@ -66,6 +66,38 @@ public class Order {
         public boolean holdsStock() {
             return this == CREATED || this == PAID || this == SHIPPED || this == DELIVERED;
         }
+
+        /**
+         * Whether an order may move from this status to {@code next}.
+         *
+         * <p>An order's status is not a free-form field: it decides whether
+         * stock is held, whether money is owed and whether anything may still
+         * happen to it. Without this, the admin endpoint would accept any
+         * value, and the damaging move is not the obviously silly one like
+         * DELIVERED back to CREATED - it is CANCELLED to PAID. Cancelling
+         * returns the units to the catalogue, and re-activating the order does
+         * not take them again, so the catalogue ends up advertising stock that
+         * is already committed.
+         *
+         * <p>Returning to a stock-holding state from a terminal one is
+         * therefore never allowed. Re-selling an order means placing a new one.
+         */
+        public boolean canTransitionTo(OrderStatus next) {
+            return switch (this) {
+                // Payment can succeed, fail, or the customer can give up.
+                case CREATED -> next == PAID || next == FAILED || next == CANCELLED;
+                // A failed payment may be retried; the stock was released when
+                // it failed and createOrder takes it again on a fresh attempt.
+                case FAILED -> next == PAID || next == CANCELLED;
+                // Paid but not yet dispatched: still cancellable, and
+                // refundable without a dispatch having happened.
+                case PAID -> next == SHIPPED || next == REFUNDED || next == CANCELLED;
+                // Once it is with the courier the only outcome modelled here is
+                // delivery. Returns are a separate flow this schema does not have.
+                case SHIPPED -> next == DELIVERED;
+                case DELIVERED, CANCELLED, REFUNDED -> false;
+            };
+        }
     }
 
     @PrePersist

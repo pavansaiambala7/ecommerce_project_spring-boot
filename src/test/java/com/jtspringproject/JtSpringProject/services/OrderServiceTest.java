@@ -188,7 +188,10 @@ class OrderServiceTest {
 
     @Test
     void updateOrderStatus_shouldUpdateStatus() {
-        when(orderDao.findById(1)).thenReturn(Optional.of(testOrder));
+        // findWithItemsById, not findById: leaving a stock-holding status has
+        // to return the units, so the status change needs the items loaded.
+        // OrderStatusTransitionTest covers which moves are legal.
+        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
         when(orderDao.save(any(Order.class))).thenAnswer(i -> i.getArgument(0));
 
         Order result = orderService.updateOrderStatus(1, Order.OrderStatus.PAID);
