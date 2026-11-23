@@ -146,11 +146,22 @@ APP_IP=$(aws ec2 describe-addresses --allocation-ids "$ALLOC" \
 echo "  $APP_IP"
 
 say "GitHub OIDC trust"
-aws iam create-open-id-connect-provider \
-  --url https://token.actions.githubusercontent.com \
-  --client-id-list sts.amazonaws.com \
-  --thumbprint-list 6938fd4d98bab03faadb97b34396831e3780aea1 \
-  >/dev/null 2>&1 || echo "  provider exists"
+# Checked for explicitly rather than created with "|| echo already exists".
+# That idiom swallows every failure, not just the one it names: when creation
+# genuinely failed here the script printed a reassuring line and carried on,
+# and the role it then created pointed at an issuer that did not exist. The
+# deploy failed at "Assume AWS role" for three days while the setup it depended
+# on reported success. Under set -e a real failure now stops the script.
+OIDC_ARN="arn:aws:iam::$ACCT:oidc-provider/token.actions.githubusercontent.com"
+if aws iam get-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN" >/dev/null 2>&1; then
+    echo "  provider exists"
+else
+    aws iam create-open-id-connect-provider \
+      --url https://token.actions.githubusercontent.com \
+      --client-id-list sts.amazonaws.com \
+      --thumbprint-list 6938fd4d98bab03faadb97b34396831e3780aea1 >/dev/null
+    echo "  provider created"
+fi
 sed -e "s/ACCOUNT_ID/$ACCT/" \
     -e "s#pavansaiambala7/ecommerce_project_spring-boot#$GITHUB_REPO#" \
     deploy/iam/github-actions-trust-policy.json > /tmp/trust.json
@@ -173,6 +184,31 @@ for i in $(seq 1 30); do
     sleep 10
 done
 echo "  SSM agent: $PING"
+
+say "Verifying what the deploy actually depends on"
+# Each create above reports what it did; this reports what is true. The two are
+# not the same thing, which is the whole reason this section exists.
+check() {
+    if eval "$2" >/dev/null 2>&1; then
+        echo "  ok      $1"
+    else
+        echo "  MISSING $1"
+        VERIFY_FAILED=1
+    fi
+}
+VERIFY_FAILED=0
+check "OIDC provider"       "aws iam get-open-id-connect-provider --open-id-connect-provider-arn '$OIDC_ARN'"
+check "github-actions-deploy role" "aws iam get-role --role-name github-actions-deploy"
+check "ECR repository"      "aws ecr describe-repositories --repository-names '$ECR_REPOSITORY'"
+check "jwt secret"          "aws ssm get-parameter --name /ecommerce/jwt-secret"
+check "db password"         "aws ssm get-parameter --name /ecommerce/db-password"
+[ "$PING" = "Online" ] && echo "  ok      SSM agent online" || { echo "  MISSING SSM agent online"; VERIFY_FAILED=1; }
+if [ "$VERIFY_FAILED" -ne 0 ]; then
+    echo
+    echo "Setup is incomplete - the items marked MISSING above do not exist."
+    echo "Deploying now would fail. Fix those first and re-run this script."
+    exit 1
+fi
 
 cat <<SUMMARY
 
