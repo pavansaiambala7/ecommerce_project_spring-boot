@@ -1,5 +1,6 @@
 package com.shopkart.user.service;
 
+import java.util.Collection;
 import java.util.List;
 
 import org.springframework.dao.DataIntegrityViolationException;
@@ -72,6 +73,12 @@ public class userService {
 	@Transactional(readOnly = true)
 	public User getUserById(int id) {
 		return this.userDao.getUserById(id);
+	}
+
+	/** Users by id, for callers that need several at once. Unknown ids are skipped. */
+	@Transactional(readOnly = true)
+	public List<User> findByIds(Collection<Integer> ids) {
+		return this.userDao.findAllById(ids);
 	}
 
 	@Transactional(readOnly = true)

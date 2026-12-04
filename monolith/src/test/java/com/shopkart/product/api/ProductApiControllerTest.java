@@ -29,7 +29,6 @@ import com.shopkart.common.exception.GlobalApiExceptionHandler;
 import com.shopkart.common.exception.ResourceNotFoundException;
 import com.shopkart.product.model.Category;
 import com.shopkart.product.model.Product;
-import com.shopkart.user.model.User;
 import com.shopkart.product.service.categoryService;
 import com.shopkart.product.service.productService;
 import com.shopkart.support.SliceTestConfig;
@@ -127,15 +126,13 @@ class ProductApiControllerTest {
     /**
      * The product response must never carry the owning user. Serialising the
      * entity exposed {@code customer}, and with it that user's password hash.
+     *
+     * <p>Product no longer has an owner at all - nothing read it, and users belong
+     * to another service - so there is no owner to set up. The assertions stay as
+     * a guard: if an owner is ever added back, it must not reach this response.
      */
     @Test
     void getAllProducts_shouldNotExposeOwningUser() throws Exception {
-        User owner = new User();
-        owner.setId(9);
-        owner.setUsername("owner");
-        owner.setPassword("$2b$10$someverysecrethash");
-        testProduct.setCustomer(owner);
-
         when(productService.getProducts()).thenReturn(List.of(testProduct));
 
         mockMvc.perform(get("/api/products"))

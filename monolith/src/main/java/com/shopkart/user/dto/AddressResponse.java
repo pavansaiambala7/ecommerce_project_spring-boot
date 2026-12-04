@@ -3,11 +3,13 @@ package com.shopkart.user.dto;
 import java.math.BigDecimal;
 
 import com.shopkart.user.model.Address;
-import com.shopkart.order.model.ShippingAddress;
 
 /**
- * An address as shown to its owner. Also used for the frozen copy on an order,
- * where there is no id, default flag or coordinates.
+ * An address as shown to its owner.
+ *
+ * <p>Order keeps its own record of the same shape for the copy frozen onto an
+ * order. The two are deliberately separate types: sharing one would make User's
+ * API contract depend on Order's model, or the reverse.
  */
 public record AddressResponse(
 		Integer id,
@@ -28,15 +30,5 @@ public record AddressResponse(
 				address.getLine1(), address.getLine2(), address.getLandmark(), address.getCity(),
 				address.getState(), address.getPincode(), address.getLatitude(), address.getLongitude(),
 				address.isDefaultAddress());
-	}
-
-	/** Null for an order placed before delivery addresses existed. */
-	public static AddressResponse from(ShippingAddress shipping) {
-		if (shipping == null || shipping.getLine1() == null) {
-			return null;
-		}
-		return new AddressResponse(null, shipping.getName(), shipping.getPhone(), shipping.getLine1(),
-				shipping.getLine2(), shipping.getLandmark(), shipping.getCity(), shipping.getState(),
-				shipping.getPincode(), null, null, false);
 	}
 }

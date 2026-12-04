@@ -1,10 +1,7 @@
 package com.shopkart.product.model;
 
-import com.shopkart.user.model.User;
-
 import java.math.BigDecimal;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -72,11 +69,6 @@ public class Product {
 	 */
 	@Column(name = "external_id", length = 64)
 	private String externalId;
-
-	@ManyToOne(fetch = FetchType.LAZY)
-	@JoinColumn(name = "customer_id")
-	@JsonIgnore
-	private User customer;
 
 	public int getId() {
 		return id;
@@ -180,13 +172,5 @@ public class Product {
 
 	public void setExternalId(String externalId) {
 		this.externalId = externalId;
-	}
-
-	public User getCustomer() {
-		return customer;
-	}
-
-	public void setCustomer(User customer) {
-		this.customer = customer;
 	}
 }

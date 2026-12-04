@@ -1,4 +1,4 @@
-package com.shopkart.order.idempotency;
+package com.shopkart.common.idempotency;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;

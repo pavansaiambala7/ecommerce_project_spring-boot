@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS product (
     quantity     integer,
     weight       integer,
     category_id  integer REFERENCES category (category_id),
-    customer_id  integer REFERENCES customer (id),
+    customer_id  integer,
     embedding    vector(768),
     brand        varchar(120),
     rating       numeric(2, 1),
@@ -107,12 +107,12 @@ CREATE INDEX IF NOT EXISTS idx_product_search_vector ON product USING gin (searc
 
 CREATE TABLE IF NOT EXISTS cart (
     id          serial PRIMARY KEY,
-    customer_id integer NOT NULL REFERENCES customer (id) CONSTRAINT uq_cart_customer UNIQUE
+    customer_id integer NOT NULL CONSTRAINT uq_cart_customer UNIQUE
 );
 
 CREATE TABLE IF NOT EXISTS cart_product (
     cart_id    integer NOT NULL REFERENCES cart (id),
-    product_id integer NOT NULL REFERENCES product (product_id),
+    product_id integer NOT NULL,
     quantity   integer NOT NULL DEFAULT 1,
     PRIMARY KEY (cart_id, product_id),
     CONSTRAINT chk_cart_product_quantity_positive CHECK (quantity > 0)
@@ -121,7 +121,7 @@ CREATE INDEX IF NOT EXISTS idx_cart_product_product ON cart_product (product_id)
 
 CREATE TABLE IF NOT EXISTS orders (
     id            serial PRIMARY KEY,
-    customer_id   integer NOT NULL REFERENCES customer (id),
+    customer_id   integer NOT NULL,
     total_amount  numeric(12, 2) NOT NULL DEFAULT 0,
     status        varchar(20) NOT NULL DEFAULT 'CREATED',
     created_at    timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -144,17 +144,20 @@ CREATE INDEX IF NOT EXISTS idx_order_status ON orders (status);
 CREATE TABLE IF NOT EXISTS order_items (
     id         serial PRIMARY KEY,
     order_id   integer NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
-    product_id integer NOT NULL REFERENCES product (product_id),
+    product_id integer NOT NULL,
+    product_name varchar(255),
+    image_url  varchar(255),
     quantity   integer NOT NULL,
     price      numeric(12, 2) NOT NULL,
     CONSTRAINT chk_order_item_price_non_negative CHECK (price >= 0),
     CONSTRAINT chk_order_item_quantity_positive CHECK (quantity > 0)
 );
 CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items (order_id);
+CREATE INDEX IF NOT EXISTS idx_order_items_product ON order_items (product_id);
 
 CREATE TABLE IF NOT EXISTS idempotent_request (
     idempotency_key varchar(120) NOT NULL,
-    customer_id     integer NOT NULL REFERENCES customer (id),
+    customer_id     integer NOT NULL,
     endpoint        varchar(160) NOT NULL,
     request_hash    varchar(64) NOT NULL,
     status_code     integer,
@@ -167,7 +170,8 @@ CREATE INDEX IF NOT EXISTS idx_idempotent_created ON idempotent_request (created
 
 CREATE TABLE IF NOT EXISTS payments (
     id                  serial PRIMARY KEY,
-    order_id            integer NOT NULL REFERENCES orders (id) CONSTRAINT payments_order_id_key UNIQUE,
+    order_id            integer NOT NULL CONSTRAINT payments_order_id_key UNIQUE,
+    customer_id         integer NOT NULL,
     amount              numeric(12, 2) NOT NULL,
     method              varchar(20) NOT NULL,
     status              varchar(20) NOT NULL DEFAULT 'PENDING',
@@ -278,3 +282,65 @@ UNION ALL
 CREATE UNIQUE INDEX IF NOT EXISTS uq_search_term ON search_term (term, kind, category_id);
 CREATE INDEX IF NOT EXISTS idx_search_term_prefix ON search_term (term text_pattern_ops);
 CREATE INDEX IF NOT EXISTS idx_search_term_trgm ON search_term USING gin (term gin_trgm_ops);
+
+-- Stock taken for an order, by Product on Order's behalf. The reservation id is
+-- the order id. items records exactly what was taken - product, quantity, and the
+-- price, name and photo at that moment - so a release returns precisely that,
+-- and a retried reservation can be answered with the first result.
+CREATE TABLE IF NOT EXISTS stock_reservation (
+    reservation_id integer PRIMARY KEY,
+    status         varchar(16) NOT NULL,
+    items          jsonb NOT NULL,
+    created_at     timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    released_at    timestamp,
+    CONSTRAINT chk_reservation_status CHECK (status IN ('RESERVED', 'RELEASED'))
+);
+
+-- ---------------------------------------------------------------------------
+-- Upgrades to a database created before the service boundaries were drawn.
+--
+-- Everything above describes the final shape for an empty database. These
+-- bring an existing one to the same shape, and like everything else here they
+-- are idempotent: on a database that is already current each one does nothing.
+-- This is the hand-written step that replaces a versioned migration.
+-- ---------------------------------------------------------------------------
+
+-- Foreign keys that crossed a service boundary. The columns stay as plain ids.
+ALTER TABLE cart DROP CONSTRAINT IF EXISTS cart_customer_id_fkey;
+ALTER TABLE cart_product DROP CONSTRAINT IF EXISTS cart_product_product_id_fkey;
+ALTER TABLE idempotent_request DROP CONSTRAINT IF EXISTS idempotent_request_customer_id_fkey;
+ALTER TABLE order_items DROP CONSTRAINT IF EXISTS order_items_product_id_fkey;
+ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_customer_id_fkey;
+ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_order_id_fkey;
+ALTER TABLE product DROP CONSTRAINT IF EXISTS product_customer_id_fkey;
+
+-- Order lines keep the product's name and photo from the time of ordering.
+-- Existing lines take today's, the closest record there is.
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS product_name varchar(255);
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS image_url varchar(255);
+UPDATE order_items oi SET product_name = p.name, image_url = p.image
+  FROM product p
+ WHERE oi.product_id = p.product_id AND oi.product_name IS NULL;
+
+-- Payments carry their order's owner, so checking who may see one needs no call
+-- to Order. Backfilled from the order, then made mandatory like a new column.
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS customer_id integer;
+UPDATE payments pay SET customer_id = o.customer_id
+  FROM orders o
+ WHERE pay.order_id = o.id AND pay.customer_id IS NULL;
+ALTER TABLE payments ALTER COLUMN customer_id SET NOT NULL;
+
+-- Orders placed before reservations existed still hold their stock, and
+-- releasing it now goes through their reservation. Without one, cancelling such
+-- an order would silently keep the units. Each order still holding stock gets
+-- the reservation it would have had; ON CONFLICT leaves every later one alone.
+INSERT INTO stock_reservation (reservation_id, status, items)
+SELECT o.id, 'RESERVED',
+       jsonb_agg(jsonb_build_object('productId', oi.product_id, 'quantity', oi.quantity,
+                                    'unitPrice', oi.price, 'name', oi.product_name,
+                                    'imageUrl', oi.image_url) ORDER BY oi.id)
+  FROM orders o
+  JOIN order_items oi ON oi.order_id = o.id
+ WHERE o.status IN ('CREATED', 'PAID', 'SHIPPED', 'DELIVERED')
+ GROUP BY o.id
+ON CONFLICT (reservation_id) DO NOTHING;

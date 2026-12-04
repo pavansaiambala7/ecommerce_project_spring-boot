@@ -1,6 +1,5 @@
 package com.shopkart.order.dto;
 
-import com.shopkart.user.dto.AddressResponse;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -30,16 +29,18 @@ public class OrderResponse {
     public OrderResponse() {
     }
 
-    public static OrderResponse from(Order order) {
+    /**
+     * @param customerUsername resolved by the caller from User, which owns
+     *                         usernames; Order holds only the customer's id
+     */
+    public static OrderResponse from(Order order, String customerUsername) {
         if (order == null) {
             return null;
         }
         OrderResponse dto = new OrderResponse();
         dto.id = order.getId();
-        if (order.getCustomer() != null) {
-            dto.customerId = order.getCustomer().getId();
-            dto.customerUsername = order.getCustomer().getUsername();
-        }
+        dto.customerId = order.getCustomerId();
+        dto.customerUsername = customerUsername;
         dto.status = order.getStatus() == null ? null : order.getStatus().name();
         dto.totalAmount = order.getTotalAmount();
         dto.createdAt = order.getCreatedAt();

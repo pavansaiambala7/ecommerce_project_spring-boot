@@ -1,7 +1,5 @@
 package com.shopkart.order.model;
 
-import com.shopkart.product.model.Product;
-
 import java.math.BigDecimal;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -16,6 +14,14 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 
+/**
+ * One line of an order.
+ *
+ * <p>The product is an id plus a snapshot of its name and photo taken when the
+ * stock was reserved, alongside the unit price, which was always a snapshot.
+ * Products belong to the Product service and can be renamed or deleted; an order
+ * records what was bought, so it must not change when the catalogue does.
+ */
 @Entity
 @Table(name = "order_items")
 public class OrderItem {
@@ -34,9 +40,16 @@ public class OrderItem {
     @JsonIgnore
     private Order order;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "product_id", nullable = false)
-    private Product product;
+    @Column(name = "product_id", nullable = false)
+    private int productId;
+
+    /** The product's name when it was ordered. */
+    @Column(name = "product_name")
+    private String productName;
+
+    /** The product's photo when it was ordered. */
+    @Column(name = "image_url")
+    private String imageUrl;
 
     @Column(nullable = false)
     private int quantity;
@@ -47,11 +60,9 @@ public class OrderItem {
 
     public OrderItem() {}
 
-    public OrderItem(Order order, Product product, int quantity, BigDecimal price) {
-        this.order = order;
-        this.product = product;
+    public OrderItem(int productId, int quantity) {
+        this.productId = productId;
         this.quantity = quantity;
-        this.price = price;
     }
 
     /** Line total: unit price x quantity. */
@@ -75,12 +86,28 @@ public class OrderItem {
         this.order = order;
     }
 
-    public Product getProduct() {
-        return product;
+    public int getProductId() {
+        return productId;
     }
 
-    public void setProduct(Product product) {
-        this.product = product;
+    public void setProductId(int productId) {
+        this.productId = productId;
+    }
+
+    public String getProductName() {
+        return productName;
+    }
+
+    public void setProductName(String productName) {
+        this.productName = productName;
+    }
+
+    public String getImageUrl() {
+        return imageUrl;
+    }
+
+    public void setImageUrl(String imageUrl) {
+        this.imageUrl = imageUrl;
     }
 
     public int getQuantity() {

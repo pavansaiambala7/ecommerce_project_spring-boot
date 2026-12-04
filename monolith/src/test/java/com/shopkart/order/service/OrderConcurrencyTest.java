@@ -1,6 +1,7 @@
 package com.shopkart.order.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -19,16 +20,18 @@ import org.springframework.test.context.ActiveProfiles;
 
 import com.shopkart.common.exception.BusinessRuleException;
 import com.shopkart.order.model.OrderItem;
-import com.shopkart.product.model.Product;
 import com.shopkart.order.model.ShippingAddress;
 import com.shopkart.support.PostgresTestBase;
 
 /**
  * Proves the stock row lock actually prevents overselling.
  *
- * <p>{@code OrderService.createOrder} reads stock through
- * {@code findWithLockById}, a {@code PESSIMISTIC_WRITE} read, and the rest of
- * the suite only asserts that the locking method was the one called. That
+ * <p>{@code OrderService.createOrder} reserves stock through Product's
+ * {@code StockReservationService}, which reads each row with
+ * {@code findWithLockById}, a {@code PESSIMISTIC_WRITE} read. These tests drive
+ * that whole path from the order side against a real database, so they hold
+ * whichever side of the service boundary the lock lives on. Unit tests can
+ * only assert that the locking method was the one called. That
  * verifies the wiring, not the behaviour: a check-then-decrement without the
  * lock passes those tests and still oversells, because the failure needs two
  * transactions interleaving between the read and the write.
@@ -115,6 +118,31 @@ class OrderConcurrencyTest extends PostgresTestBase {
 		assertEquals(CONTENDERS - units, outcome.rejected());
 		assertEquals(0, outcome.unexpected(), "unexpected failure: " + outcome.firstUnexpected());
 		assertEquals(0, remainingStock());
+	}
+
+	/**
+	 * The order row is written before its stock is reserved, because the
+	 * reservation is keyed by the order id. When the stock cannot be taken the
+	 * whole transaction must roll back, or a short-stock checkout would leave an
+	 * order behind that holds nothing and that the customer never placed. This used
+	 * to be asserted in OrderServiceTest as "the order is never saved"; with mocks
+	 * there is no transaction to roll back, so it is asserted here.
+	 */
+	@Test
+	void anOrderWhoseStockCannotBeTakenLeavesNoOrderBehind() {
+		stockShouldBe(1);
+		int ordersBefore = markerOrders();
+
+		assertThrows(BusinessRuleException.class,
+				() -> orderService.createOrder(customerId, List.of(itemFor(5)), markerAddress()));
+
+		assertEquals(ordersBefore, markerOrders(), "the order saved before reserving must roll back with it");
+		assertEquals(1, remainingStock(), "and no stock may be taken");
+	}
+
+	private int markerOrders() {
+		return jdbc.queryForObject("SELECT count(*) FROM orders WHERE ship_pincode = ?", Integer.class,
+				MARKER_PINCODE);
 	}
 
 	@Test
@@ -231,17 +259,11 @@ class OrderConcurrencyTest extends PostgresTestBase {
 	}
 
 	/**
-	 * A detached product carrying only its id. {@code createOrder} reads the id
-	 * and then loads the row itself under lock, so sending a managed entity
-	 * would prove nothing about what the service fetches.
+	 * An order line is a product id and a quantity; the row itself is read and
+	 * locked by Product when the stock is reserved, which is what this races.
 	 */
 	private OrderItem itemFor(int quantity) {
-		Product product = new Product();
-		product.setId(productId);
-		OrderItem item = new OrderItem();
-		item.setProduct(product);
-		item.setQuantity(quantity);
-		return item;
+		return new OrderItem(productId, quantity);
 	}
 
 	private ShippingAddress markerAddress() {

@@ -15,10 +15,10 @@ import com.shopkart.order.model.Order;
 public interface OrderDao extends JpaRepository<Order, Integer> {
 
     /** Associations are LAZY, so API read paths fetch what they serialise. */
-    @EntityGraph(attributePaths = { "customer", "items", "items.product" })
+    @EntityGraph(attributePaths = { "items" })
     Optional<Order> findWithItemsById(int id);
 
-    @EntityGraph(attributePaths = { "customer", "items", "items.product" })
+    @EntityGraph(attributePaths = { "items" })
     List<Order> findByCustomerIdOrderByCreatedAtDesc(int customerId);
 
     Page<Order> findByCustomerId(int customerId, Pageable pageable);

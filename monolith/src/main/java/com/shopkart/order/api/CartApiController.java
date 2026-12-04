@@ -16,15 +16,15 @@ import com.shopkart.common.api.ApiResponse;
 import com.shopkart.order.dto.CartItemRequest;
 import com.shopkart.order.dto.CartQuantityRequest;
 import com.shopkart.order.dto.CheckoutRequest;
+import com.shopkart.order.dto.CartResponse;
+import com.shopkart.order.dto.OrderResponse;
 import java.util.Optional;
 
 import org.springframework.web.bind.annotation.RequestHeader;
 
-import com.shopkart.order.dto.CartResponse;
-import com.shopkart.order.dto.OrderResponse;
 import com.shopkart.order.model.Order;
 import com.shopkart.user.security.AppUserDetails;
-import com.shopkart.order.idempotency.IdempotencyService;
+import com.shopkart.common.idempotency.IdempotencyService;
 import com.shopkart.order.service.cartService;
 
 import jakarta.validation.Valid;
@@ -39,17 +39,20 @@ public class CartApiController {
 
     private final cartService cartService;
     private final IdempotencyService idempotencyService;
+    private final OrderResponses orderResponses;
 
-    public CartApiController(cartService cartService, IdempotencyService idempotencyService) {
+    public CartApiController(cartService cartService, IdempotencyService idempotencyService,
+            OrderResponses orderResponses) {
         this.cartService = cartService;
         this.idempotencyService = idempotencyService;
+        this.orderResponses = orderResponses;
     }
 
     @GetMapping
     public ResponseEntity<ApiResponse<CartResponse>> getCart(
             @AuthenticationPrincipal AppUserDetails principal) {
         return ResponseEntity.ok(ApiResponse.success(
-                CartResponse.from(cartService.getOrCreateCart(principal.getId()))));
+                cartService.view(principal.getId())));
     }
 
     @PostMapping("/items")
@@ -58,7 +61,7 @@ public class CartApiController {
             @Valid @RequestBody CartItemRequest request) {
         cartService.addItem(principal.getId(), request.getProductId(), request.getQuantity());
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success("Item added to cart",
-                CartResponse.from(cartService.getOrCreateCart(principal.getId()))));
+                cartService.view(principal.getId())));
     }
 
     @PutMapping("/items/{productId}")
@@ -68,7 +71,7 @@ public class CartApiController {
             @Valid @RequestBody CartQuantityRequest request) {
         cartService.updateQuantity(principal.getId(), productId, request.getQuantity());
         return ResponseEntity.ok(ApiResponse.success("Cart updated",
-                CartResponse.from(cartService.getOrCreateCart(principal.getId()))));
+                cartService.view(principal.getId())));
     }
 
     @DeleteMapping("/items/{productId}")
@@ -77,7 +80,7 @@ public class CartApiController {
             @PathVariable int productId) {
         cartService.removeItem(principal.getId(), productId);
         return ResponseEntity.ok(ApiResponse.success("Item removed",
-                CartResponse.from(cartService.getOrCreateCart(principal.getId()))));
+                cartService.view(principal.getId())));
     }
 
     @DeleteMapping
@@ -118,6 +121,6 @@ public class CartApiController {
     private ResponseEntity<ApiResponse<OrderResponse>> placeOrder(int customerId, int addressId) {
         Order order = cartService.checkout(customerId, addressId);
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.success("Order placed", OrderResponse.from(order)));
+                .body(ApiResponse.success("Order placed", orderResponses.of(order)));
     }
 }

@@ -1,12 +1,11 @@
 package com.shopkart.payment.service;
 
-import com.shopkart.order.service.OrderService;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -22,14 +21,21 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.access.AccessDeniedException;
 
-import com.shopkart.order.dao.OrderDao;
-import com.shopkart.payment.dao.PaymentDao;
 import com.shopkart.common.exception.BusinessRuleException;
 import com.shopkart.common.exception.ResourceNotFoundException;
-import com.shopkart.order.model.Order;
+import com.shopkart.payment.client.OrderLookup;
+import com.shopkart.payment.client.OrderLookup.OrderView;
+import com.shopkart.payment.client.OrderPaymentEvents;
+import com.shopkart.payment.dao.PaymentDao;
 import com.shopkart.payment.model.Payment;
-import com.shopkart.user.model.User;
 
+/**
+ * Payment behaviour with Order behind its client interfaces.
+ *
+ * <p>Where these used to assert that the order itself became PAID or REFUNDED,
+ * they now assert that Payment tells Order so; whether Order accepts the move is
+ * Order's rule and is tested in OrderServiceTest.
+ */
 @ExtendWith(MockitoExtension.class)
 class PaymentServiceTest {
 
@@ -40,42 +46,40 @@ class PaymentServiceTest {
     private PaymentDao paymentDao;
 
     @Mock
-    private OrderDao orderDao;
+    private OrderLookup orderLookup;
 
     @Mock
-    private OrderService orderService;
+    private OrderPaymentEvents orderPaymentEvents;
 
     @InjectMocks
     private PaymentService paymentService;
 
-    private Order testOrder;
     private Payment testPayment;
 
     @BeforeEach
     void setUp() {
-        User owner = new User();
-        owner.setId(OWNER_ID);
-        owner.setUsername("owner");
-
-        testOrder = new Order();
-        testOrder.setId(1);
-        testOrder.setCustomer(owner);
-        testOrder.setTotalAmount(new BigDecimal("25.00"));
-        testOrder.setStatus(Order.OrderStatus.CREATED);
-
         testPayment = new Payment();
         testPayment.setId(1);
-        testPayment.setOrder(testOrder);
+        testPayment.setOrderId(1);
+        testPayment.setCustomerId(OWNER_ID);
         testPayment.setAmount(new BigDecimal("25.00"));
         testPayment.setMethod(Payment.PaymentMethod.CARD);
         testPayment.setStatus(Payment.PaymentStatus.SUCCESS);
     }
 
+    private static OrderView order(String status) {
+        return new OrderView(1, OWNER_ID, status, new BigDecimal("25.00"), 1);
+    }
+
     @Test
     void processPayment_shouldProcessAndReturnPayment() {
-        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
+        when(orderLookup.requireOrder(1)).thenReturn(order("CREATED"));
         when(paymentDao.findByOrderId(1)).thenReturn(Optional.empty());
-        when(paymentDao.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+        when(paymentDao.save(any(Payment.class))).thenAnswer(i -> {
+            Payment payment = i.getArgument(0);
+            payment.setId(5);
+            return payment;
+        });
 
         Payment result = paymentService.processPayment(1, Payment.PaymentMethod.CARD, OWNER_ID, false);
 
@@ -83,12 +87,14 @@ class PaymentServiceTest {
         assertEquals(Payment.PaymentStatus.SUCCESS, result.getStatus());
         assertEquals(0, new BigDecimal("25.00").compareTo(result.getAmount()));
         assertNotNull(result.getTransactionId());
-        assertEquals(Order.OrderStatus.PAID, testOrder.getStatus());
+        assertEquals(OWNER_ID, result.getCustomerId(), "the owner is recorded on the payment");
+        // The order becomes PAID because Payment tells Order, for this payment.
+        verify(orderPaymentEvents).paymentSucceeded(1, 5);
     }
 
     @Test
     void processPayment_shouldThrowWhenOrderNotFound() {
-        when(orderDao.findWithItemsById(999)).thenReturn(Optional.empty());
+        when(orderLookup.requireOrder(999)).thenThrow(ResourceNotFoundException.of("Order", 999));
 
         assertThrows(ResourceNotFoundException.class, () ->
                 paymentService.processPayment(999, Payment.PaymentMethod.COD, OWNER_ID, false));
@@ -96,16 +102,17 @@ class PaymentServiceTest {
 
     @Test
     void processPayment_shouldThrowWhenOrderNotPayable() {
-        testOrder.setStatus(Order.OrderStatus.PAID);
-        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
+        when(orderLookup.requireOrder(1)).thenReturn(order("PAID"));
 
         assertThrows(BusinessRuleException.class, () ->
                 paymentService.processPayment(1, Payment.PaymentMethod.CARD, OWNER_ID, false));
+
+        verify(orderPaymentEvents, never()).paymentSucceeded(anyInt(), anyInt());
     }
 
     @Test
     void processPayment_shouldRejectPayingSomeoneElsesOrder() {
-        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
+        when(orderLookup.requireOrder(1)).thenReturn(order("CREATED"));
 
         assertThrows(AccessDeniedException.class, () ->
                 paymentService.processPayment(1, Payment.PaymentMethod.CARD, OTHER_USER_ID, false));
@@ -115,7 +122,7 @@ class PaymentServiceTest {
 
     @Test
     void processPayment_shouldRejectDoublePayment() {
-        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
+        when(orderLookup.requireOrder(1)).thenReturn(order("CREATED"));
         when(paymentDao.findByOrderId(1)).thenReturn(Optional.of(testPayment));
 
         assertThrows(BusinessRuleException.class, () ->
@@ -158,33 +165,33 @@ class PaymentServiceTest {
 
     @Test
     void refundPayment_shouldRefundAndRestoreStock() {
-        testOrder.setStatus(Order.OrderStatus.PAID);
         when(paymentDao.findByOrderId(1)).thenReturn(Optional.of(testPayment));
         when(paymentDao.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
 
         Payment result = paymentService.refundPayment(1);
 
         assertEquals(Payment.PaymentStatus.REFUNDED, result.getStatus());
-        // The order is marked REFUNDED, not CANCELLED: cancelling lost the fact
-        // that money had been returned.
-        assertEquals(Order.OrderStatus.REFUNDED, testOrder.getStatus());
-        verify(orderService).restoreStock(testOrder);
+        // Order marks itself REFUNDED, not CANCELLED - cancelling lost the fact that
+        // money had been returned - and gives the stock back.
+        verify(orderPaymentEvents).paymentRefunded(1, 1);
     }
 
     /**
      * Regression: refunds used to delegate to cancelOrder, which rejected SHIPPED
      * and DELIVERED orders outright, making the most common refund impossible.
+     * Payment no longer looks at the order's status at all when refunding; that
+     * Order accepts a refund of a delivered order is asserted in OrderServiceTest.
      */
     @Test
     void refundPayment_shouldRefundDeliveredOrder() {
-        testOrder.setStatus(Order.OrderStatus.DELIVERED);
         when(paymentDao.findByOrderId(1)).thenReturn(Optional.of(testPayment));
         when(paymentDao.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
 
         Payment result = paymentService.refundPayment(1);
 
         assertEquals(Payment.PaymentStatus.REFUNDED, result.getStatus());
-        assertEquals(Order.OrderStatus.REFUNDED, testOrder.getStatus());
+        verify(orderLookup, never()).requireOrder(anyInt());
+        verify(orderPaymentEvents).paymentRefunded(1, 1);
     }
 
     @Test
@@ -193,6 +200,8 @@ class PaymentServiceTest {
         when(paymentDao.findByOrderId(1)).thenReturn(Optional.of(testPayment));
 
         assertThrows(BusinessRuleException.class, () -> paymentService.refundPayment(1));
+
+        verify(orderPaymentEvents, never()).paymentRefunded(anyInt(), anyInt());
     }
 
     @Test

@@ -1,7 +1,5 @@
 package com.shopkart.user.model;
 
-import com.shopkart.order.model.ShippingAddress;
-
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
@@ -19,9 +17,9 @@ import jakarta.persistence.Table;
 /**
  * A delivery address in a customer's address book.
  *
- * <p>Orders never point at this row. They copy it into a
- * {@link ShippingAddress} at checkout, so editing or deleting an address later
- * cannot rewrite where an earlier parcel was sent.
+ * <p>Orders never point at this row. The Order service copies it onto the order
+ * at checkout, so editing or deleting an address later cannot rewrite where an
+ * earlier parcel was sent.
  */
 @Entity
 @Table(name = "address")
@@ -78,19 +76,6 @@ public class Address {
 	@PrePersist
 	protected void onCreate() {
 		this.createdAt = LocalDateTime.now();
-	}
-
-	public ShippingAddress toShippingAddress() {
-		ShippingAddress shipping = new ShippingAddress();
-		shipping.setName(fullName);
-		shipping.setPhone(phone);
-		shipping.setLine1(line1);
-		shipping.setLine2(line2);
-		shipping.setLandmark(landmark);
-		shipping.setCity(city);
-		shipping.setState(state);
-		shipping.setPincode(pincode);
-		return shipping;
 	}
 
 	public int getId() {

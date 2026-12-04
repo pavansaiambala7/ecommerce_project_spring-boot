@@ -1,5 +1,6 @@
 package com.shopkart.order.api;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -27,15 +28,16 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shopkart.common.exception.GlobalApiExceptionHandler;
 import com.shopkart.common.exception.ResourceNotFoundException;
+import com.shopkart.order.client.UserDirectory;
+import com.shopkart.order.client.UserDirectory.UserSummary;
 import com.shopkart.order.model.Order;
-import com.shopkart.user.model.User;
 import com.shopkart.order.service.OrderService;
 import com.shopkart.support.SliceTestConfig;
 import com.shopkart.support.WithMockAppUser;
 
 @WebMvcTest(OrderApiController.class)
 @AutoConfigureMockMvc(addFilters = false)
-@Import({ SliceTestConfig.class, GlobalApiExceptionHandler.class })
+@Import({ SliceTestConfig.class, GlobalApiExceptionHandler.class, OrderResponses.class })
 class OrderApiControllerTest {
 
     private static final int CALLER_ID = 1;
@@ -49,23 +51,22 @@ class OrderApiControllerTest {
     @MockBean
     private OrderService orderService;
 
+    // Usernames and addresses belong to User; the controller reaches them through
+    // this, so the response's customerUsername is whatever User says it is.
     @MockBean
-    private com.shopkart.user.service.AddressService addressService;
+    private UserDirectory userDirectory;
 
     private Order testOrder;
 
     @BeforeEach
     void setUp() {
-        User customer = new User();
-        customer.setId(CALLER_ID);
-        customer.setUsername("testuser");
-        customer.setPassword("$2b$10$secrethashvaluethatmustnotleak");
-
         testOrder = new Order();
         testOrder.setId(1);
-        testOrder.setCustomer(customer);
+        testOrder.setCustomerId(CALLER_ID);
         testOrder.setTotalAmount(new BigDecimal("50.00"));
         testOrder.setStatus(Order.OrderStatus.CREATED);
+
+        when(userDirectory.findUsers(any())).thenReturn(List.of(new UserSummary(CALLER_ID, "testuser", "test@example.com")));
     }
 
     private String orderRequestJson() throws Exception {

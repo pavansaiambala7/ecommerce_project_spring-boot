@@ -8,11 +8,12 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.shopkart.order.dao.OrderDao;
-import com.shopkart.payment.dao.PaymentDao;
 import com.shopkart.common.exception.BusinessRuleException;
 import com.shopkart.common.exception.ResourceNotFoundException;
-import com.shopkart.order.model.Order;
+import com.shopkart.payment.client.OrderLookup;
+import com.shopkart.payment.client.OrderLookup.OrderView;
+import com.shopkart.payment.client.OrderPaymentEvents;
+import com.shopkart.payment.dao.PaymentDao;
 import com.shopkart.payment.model.Payment;
 
 /**
@@ -35,12 +36,15 @@ public class RazorpayPaymentService {
 	private static final Logger log = LoggerFactory.getLogger(RazorpayPaymentService.class);
 
 	private final PaymentDao paymentDao;
-	private final OrderDao orderDao;
+	private final OrderLookup orderLookup;
+	private final OrderPaymentEvents orderPaymentEvents;
 	private final RazorpayGateway gateway;
 
-	public RazorpayPaymentService(PaymentDao paymentDao, OrderDao orderDao, RazorpayGateway gateway) {
+	public RazorpayPaymentService(PaymentDao paymentDao, OrderLookup orderLookup,
+			OrderPaymentEvents orderPaymentEvents, RazorpayGateway gateway) {
 		this.paymentDao = paymentDao;
-		this.orderDao = orderDao;
+		this.orderLookup = orderLookup;
+		this.orderPaymentEvents = orderPaymentEvents;
 		this.gateway = gateway;
 	}
 
@@ -51,12 +55,11 @@ public class RazorpayPaymentService {
 
 	@Transactional
 	public CheckoutSession startPayment(int orderId, int callerId, boolean callerIsAdmin) {
-		Order order = orderDao.findWithItemsById(orderId)
-				.orElseThrow(() -> ResourceNotFoundException.of("Order", orderId));
-		assertVisible(order, callerId, callerIsAdmin);
+		OrderView order = orderLookup.requireOrder(orderId);
+		assertVisible(order.customerId(), callerId, callerIsAdmin);
 
-		if (order.getStatus() != Order.OrderStatus.CREATED) {
-			throw new BusinessRuleException("Order is not in a payable state: " + order.getStatus() + ".");
+		if (!"CREATED".equals(order.status())) {
+			throw new BusinessRuleException("Order is not in a payable state: " + order.status() + ".");
 		}
 
 		Payment existing = paymentDao.findByOrderId(orderId).orElse(null);
@@ -74,11 +77,12 @@ public class RazorpayPaymentService {
 
 		// The amount comes from the order row. Accepting it from the request
 		// would let anyone choose their own price.
-		BigDecimal amount = order.getTotalAmount();
+		BigDecimal amount = order.totalAmount();
 		String razorpayOrderId = gateway.createOrder(orderId, amount);
 
 		Payment payment = existing != null ? existing : new Payment();
-		payment.setOrder(order);
+		payment.setOrderId(orderId);
+		payment.setCustomerId(order.customerId());
 		payment.setAmount(amount);
 		payment.setMethod(Payment.PaymentMethod.CARD);
 		payment.setStatus(Payment.PaymentStatus.PENDING);
@@ -101,10 +105,9 @@ public class RazorpayPaymentService {
 	@Transactional
 	public Payment confirmPayment(String razorpayOrderId, String razorpayPaymentId, String signature,
 			int callerId, boolean callerIsAdmin) {
-
 		Payment payment = paymentDao.findByRazorpayOrderId(razorpayOrderId)
 				.orElseThrow(() -> new ResourceNotFoundException("Unknown payment: " + razorpayOrderId));
-		assertVisible(payment.getOrder(), callerId, callerIsAdmin);
+		assertVisible(payment.getCustomerId(), callerId, callerIsAdmin);
 
 		// The webhook may have confirmed this already. Returning the settled
 		// payment is correct; re-running would double-mark the order.
@@ -116,8 +119,7 @@ public class RazorpayPaymentService {
 			payment.setStatus(Payment.PaymentStatus.FAILED);
 			payment.setFailureReason("Signature verification failed");
 			paymentDao.save(payment);
-			log.warn("Signature verification FAILED for {} (order {})", razorpayOrderId,
-					payment.getOrder().getId());
+			log.warn("Signature verification FAILED for {} (order {})", razorpayOrderId, payment.getOrderId());
 			throw new BusinessRuleException("Payment could not be verified.");
 		}
 
@@ -128,6 +130,11 @@ public class RazorpayPaymentService {
 	 * Marks a payment successful. Shared by the browser callback and the
 	 * webhook, which race each other - whichever arrives first wins, and the
 	 * other finds the payment already settled.
+	 *
+	 * <p>The order's move to PAID is Order's decision, not this method's: it is
+	 * reported, and Order refuses it if the order can no longer be paid - say it
+	 * was cancelled while the customer was in Razorpay's widget. The monolith set
+	 * PAID unconditionally here and so re-activated such orders.
 	 */
 	@Transactional
 	public Payment settle(Payment payment, String razorpayPaymentId, String signature) {
@@ -139,13 +146,15 @@ public class RazorpayPaymentService {
 		payment.setTransactionId(razorpayPaymentId);
 		payment.setStatus(Payment.PaymentStatus.SUCCESS);
 		payment.setFailureReason(null);
+		payment = paymentDao.save(payment);
 
-		Order order = payment.getOrder();
-		order.setStatus(Order.OrderStatus.PAID);
-		orderDao.save(order);
-
-		log.info("Payment {} confirmed for order {}", razorpayPaymentId, order.getId());
-		return paymentDao.save(payment);
+		if (orderPaymentEvents.paymentSucceeded(payment.getOrderId(), payment.getId())) {
+			log.info("Payment {} confirmed for order {}", razorpayPaymentId, payment.getOrderId());
+		} else {
+			log.warn("Payment {} captured but order {} refused it; the money needs returning",
+					razorpayPaymentId, payment.getOrderId());
+		}
+		return payment;
 	}
 
 	@Transactional
@@ -163,8 +172,8 @@ public class RazorpayPaymentService {
 		return gateway.isConfigured();
 	}
 
-	private void assertVisible(Order order, int callerId, boolean callerIsAdmin) {
-		if (!callerIsAdmin && order.getCustomer().getId() != callerId) {
+	private void assertVisible(int ownerId, int callerId, boolean callerIsAdmin) {
+		if (!callerIsAdmin && ownerId != callerId) {
 			throw new AccessDeniedException("You do not have access to this order.");
 		}
 	}

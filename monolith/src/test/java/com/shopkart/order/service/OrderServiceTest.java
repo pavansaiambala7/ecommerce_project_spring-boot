@@ -1,9 +1,14 @@
 package com.shopkart.order.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -20,77 +25,101 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.access.AccessDeniedException;
 
-import com.shopkart.order.dao.OrderDao;
-import com.shopkart.product.dao.productDao;
-import com.shopkart.user.dao.userDao;
 import com.shopkart.common.exception.BusinessRuleException;
 import com.shopkart.common.exception.ResourceNotFoundException;
+import com.shopkart.order.client.StockReservations;
+import com.shopkart.order.client.StockReservations.Line;
+import com.shopkart.order.client.StockReservations.ReservedLine;
+import com.shopkart.order.client.UserDirectory;
+import com.shopkart.order.client.UserDirectory.UserSummary;
+import com.shopkart.order.dao.OrderDao;
 import com.shopkart.order.model.Order;
 import com.shopkart.order.model.OrderItem;
-import com.shopkart.product.model.Product;
-import com.shopkart.user.model.User;
 
+/**
+ * Order behaviour with User and Product behind their client interfaces.
+ *
+ * <p>Stock is no longer Order's to read or lock: it is reserved through Product.
+ * The tests that used to assert on a product's quantity, or on which repository
+ * method read it under lock, therefore assert here that Order delegates to the
+ * reservation, while {@code StockReservationServiceTest} asserts the locking and
+ * the arithmetic where they now live. {@code OrderConcurrencyTest} covers the
+ * whole path against a real database.
+ */
 @ExtendWith(MockitoExtension.class)
 class OrderServiceTest {
 
     private static final int OWNER_ID = 1;
     private static final int OTHER_USER_ID = 42;
+    private static final int ORDER_ID = 1;
 
     @Mock
     private OrderDao orderDao;
 
     @Mock
-    private userDao userDao;
+    private UserDirectory userDirectory;
 
     @Mock
-    private productDao productDao;
+    private StockReservations stockReservations;
 
     @InjectMocks
     private OrderService orderService;
 
-    private User testUser;
-    private Product testProduct;
     private Order testOrder;
 
     @BeforeEach
     void setUp() {
-        testUser = new User();
-        testUser.setId(OWNER_ID);
-        testUser.setUsername("testuser");
-
-        testProduct = new Product();
-        testProduct.setId(1);
-        testProduct.setName("Apple");
-        testProduct.setPrice(new BigDecimal("3.00"));
-        testProduct.setQuantity(40);
-
         testOrder = new Order();
-        testOrder.setId(1);
-        testOrder.setCustomer(testUser);
+        testOrder.setId(ORDER_ID);
+        testOrder.setCustomerId(OWNER_ID);
         testOrder.setStatus(Order.OrderStatus.CREATED);
         testOrder.setTotalAmount(new BigDecimal("9.00"));
     }
 
-    private OrderItem itemFor(Product product, int quantity) {
-        OrderItem item = new OrderItem();
-        item.setProduct(product);
-        item.setQuantity(quantity);
-        return item;
+    private void ownerExists() {
+        when(userDirectory.findUsers(List.of(OWNER_ID)))
+                .thenReturn(List.of(new UserSummary(OWNER_ID, "testuser", "testuser@example.com")));
+    }
+
+    /** The first save assigns an id, as the database would; the reservation is keyed by it. */
+    private void savesAssignAnId() {
+        when(orderDao.save(any(Order.class))).thenAnswer(i -> {
+            Order order = i.getArgument(0);
+            if (order.getId() == 0) {
+                order.setId(ORDER_ID);
+            }
+            return order;
+        });
+    }
+
+    private void reservationSucceeds(String unitPrice) {
+        when(stockReservations.reserve(eq(ORDER_ID), anyList())).thenAnswer(i -> {
+            List<Line> lines = i.getArgument(1);
+            return lines.stream()
+                    .map(line -> new ReservedLine(line.productId(), line.quantity(), new BigDecimal(unitPrice),
+                            "Apple", "https://img/apple.webp"))
+                    .toList();
+        });
     }
 
     @Test
     void createOrder_shouldCreateOrderWithValidData() {
-        when(userDao.getUserById(OWNER_ID)).thenReturn(testUser);
-        when(productDao.findWithLockById(1)).thenReturn(Optional.of(testProduct));
-        when(orderDao.save(any(Order.class))).thenAnswer(i -> i.getArgument(0));
-        when(productDao.save(any(Product.class))).thenAnswer(i -> i.getArgument(0));
+        ownerExists();
+        savesAssignAnId();
+        reservationSucceeds("3.00");
 
-        Order result = orderService.createOrder(OWNER_ID, List.of(itemFor(testProduct, 3)));
+        Order result = orderService.createOrder(OWNER_ID, List.of(new OrderItem(1, 3)));
 
         assertNotNull(result);
         assertEquals(Order.OrderStatus.CREATED, result.getStatus());
         assertEquals(0, new BigDecimal("9.00").compareTo(result.getTotalAmount()));
-        assertEquals(37, testProduct.getQuantity());
+        // The stock is taken by Product, for exactly this order's lines.
+        verify(stockReservations).reserve(ORDER_ID, List.of(new Line(1, 3)));
+        // And the line records what was bought, as it was when bought.
+        OrderItem line = result.getItems().get(0);
+        assertEquals("Apple", line.getProductName());
+        assertEquals("https://img/apple.webp", line.getImageUrl());
+        assertEquals(0, new BigDecimal("3.00").compareTo(line.getPrice()));
     }
 
     /**
@@ -98,23 +127,23 @@ class OrderServiceTest {
      */
     @Test
     void createOrder_shouldTotalExactlyInDecimal() {
-        testProduct.setPrice(new BigDecimal("0.10"));
-        when(userDao.getUserById(OWNER_ID)).thenReturn(testUser);
-        when(productDao.findWithLockById(1)).thenReturn(Optional.of(testProduct));
-        when(orderDao.save(any(Order.class))).thenAnswer(i -> i.getArgument(0));
-        when(productDao.save(any(Product.class))).thenAnswer(i -> i.getArgument(0));
+        ownerExists();
+        savesAssignAnId();
+        reservationSucceeds("0.10");
 
-        Order result = orderService.createOrder(OWNER_ID, List.of(itemFor(testProduct, 3)));
+        Order result = orderService.createOrder(OWNER_ID, List.of(new OrderItem(1, 3)));
 
         assertEquals(0, new BigDecimal("0.30").compareTo(result.getTotalAmount()));
     }
 
     @Test
     void createOrder_shouldThrowWhenUserNotFound() {
-        when(userDao.getUserById(999)).thenReturn(null);
+        when(userDirectory.findUsers(List.of(999))).thenReturn(List.of());
 
         assertThrows(ResourceNotFoundException.class, () ->
-                orderService.createOrder(999, List.of(itemFor(testProduct, 1))));
+                orderService.createOrder(999, List.of(new OrderItem(1, 1))));
+
+        verify(stockReservations, never()).reserve(anyInt(), anyList());
     }
 
     @Test
@@ -122,43 +151,48 @@ class OrderServiceTest {
         assertThrows(BusinessRuleException.class, () -> orderService.createOrder(OWNER_ID, List.of()));
     }
 
+    /**
+     * Short stock fails the order. It used to fail before the order was saved;
+     * the order is now saved first, because the reservation is keyed by its id,
+     * and the shared transaction rolls it back. That rollback cannot be seen with
+     * mocks, so {@code OrderConcurrencyTest} checks no order row survives it.
+     */
     @Test
     void createOrder_shouldThrowWhenInsufficientStock() {
-        testProduct.setQuantity(2);
-        when(userDao.getUserById(OWNER_ID)).thenReturn(testUser);
-        when(productDao.findWithLockById(1)).thenReturn(Optional.of(testProduct));
+        ownerExists();
+        savesAssignAnId();
+        when(stockReservations.reserve(eq(ORDER_ID), anyList()))
+                .thenThrow(new BusinessRuleException("Insufficient stock for product: Apple (requested 5, available 2)"));
 
         assertThrows(BusinessRuleException.class, () ->
-                orderService.createOrder(OWNER_ID, List.of(itemFor(testProduct, 5))));
-
-        verify(orderDao, never()).save(any(Order.class));
+                orderService.createOrder(OWNER_ID, List.of(new OrderItem(1, 5))));
     }
 
     /**
-     * Stock must be read under a row lock. A plain read lets two concurrent
-     * checkouts both observe sufficient stock and oversell.
+     * Stock must never be read and decremented by Order itself: a plain read lets
+     * two concurrent checkouts both observe sufficient stock and oversell. It goes
+     * through the reservation, which reads under a row lock; that the lock is
+     * actually taken is asserted in {@code StockReservationServiceTest}.
      */
     @Test
     void createOrder_shouldReadStockUnderLock() {
-        when(userDao.getUserById(OWNER_ID)).thenReturn(testUser);
-        when(productDao.findWithLockById(1)).thenReturn(Optional.of(testProduct));
-        when(orderDao.save(any(Order.class))).thenAnswer(i -> i.getArgument(0));
-        when(productDao.save(any(Product.class))).thenAnswer(i -> i.getArgument(0));
+        ownerExists();
+        savesAssignAnId();
+        reservationSucceeds("3.00");
 
-        orderService.createOrder(OWNER_ID, List.of(itemFor(testProduct, 1)));
+        orderService.createOrder(OWNER_ID, List.of(new OrderItem(1, 1)));
 
-        verify(productDao).findWithLockById(1);
-        verify(productDao, never()).getProduct(1);
+        verify(stockReservations).reserve(ORDER_ID, List.of(new Line(1, 1)));
     }
 
     @Test
     void getOrderById_shouldReturnOrderWhenExists() {
-        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
+        when(orderDao.findWithItemsById(ORDER_ID)).thenReturn(Optional.of(testOrder));
 
-        Order result = orderService.getOrderById(1);
+        Order result = orderService.getOrderById(ORDER_ID);
 
         assertNotNull(result);
-        assertEquals(1, result.getId());
+        assertEquals(ORDER_ID, result.getId());
     }
 
     @Test
@@ -173,17 +207,17 @@ class OrderServiceTest {
      */
     @Test
     void getOrderForCaller_shouldRejectSomeoneElsesOrder() {
-        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
+        when(orderDao.findWithItemsById(ORDER_ID)).thenReturn(Optional.of(testOrder));
 
         assertThrows(AccessDeniedException.class, () ->
-                orderService.getOrderForCaller(1, OTHER_USER_ID, false));
+                orderService.getOrderForCaller(ORDER_ID, OTHER_USER_ID, false));
     }
 
     @Test
     void getOrderForCaller_shouldAllowAdmin() {
-        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
+        when(orderDao.findWithItemsById(ORDER_ID)).thenReturn(Optional.of(testOrder));
 
-        assertNotNull(orderService.getOrderForCaller(1, OTHER_USER_ID, true));
+        assertNotNull(orderService.getOrderForCaller(ORDER_ID, OTHER_USER_ID, true));
     }
 
     @Test
@@ -191,53 +225,125 @@ class OrderServiceTest {
         // findWithItemsById, not findById: leaving a stock-holding status has
         // to return the units, so the status change needs the items loaded.
         // OrderStatusTransitionTest covers which moves are legal.
-        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
+        when(orderDao.findWithItemsById(ORDER_ID)).thenReturn(Optional.of(testOrder));
         when(orderDao.save(any(Order.class))).thenAnswer(i -> i.getArgument(0));
 
-        Order result = orderService.updateOrderStatus(1, Order.OrderStatus.PAID);
+        Order result = orderService.updateOrderStatus(ORDER_ID, Order.OrderStatus.PAID);
 
         assertEquals(Order.OrderStatus.PAID, result.getStatus());
     }
 
+    /** Was asserting the product's quantity went back from 37 to 40. Product owns that now. */
     @Test
     void cancelOrder_shouldCancelAndRestoreStock() {
-        testOrder.addItem(itemFor(testProduct, 3));
-        testProduct.setQuantity(37);
-
-        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
+        when(orderDao.findWithItemsById(ORDER_ID)).thenReturn(Optional.of(testOrder));
         when(orderDao.save(any(Order.class))).thenAnswer(i -> i.getArgument(0));
-        when(productDao.findWithLockById(1)).thenReturn(Optional.of(testProduct));
-        when(productDao.save(any(Product.class))).thenAnswer(i -> i.getArgument(0));
 
-        Order result = orderService.cancelOrder(1);
+        Order result = orderService.cancelOrder(ORDER_ID);
 
         assertEquals(Order.OrderStatus.CANCELLED, result.getStatus());
-        assertEquals(40, testProduct.getQuantity());
+        verify(stockReservations).release(ORDER_ID);
     }
 
     @Test
     void cancelOrder_shouldThrowWhenAlreadyShipped() {
         testOrder.setStatus(Order.OrderStatus.SHIPPED);
-        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
+        when(orderDao.findWithItemsById(ORDER_ID)).thenReturn(Optional.of(testOrder));
 
-        assertThrows(BusinessRuleException.class, () -> orderService.cancelOrder(1));
+        assertThrows(BusinessRuleException.class, () -> orderService.cancelOrder(ORDER_ID));
     }
 
     @Test
     void cancelOrder_shouldRejectSomeoneElsesOrder() {
-        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
+        when(orderDao.findWithItemsById(ORDER_ID)).thenReturn(Optional.of(testOrder));
 
         assertThrows(AccessDeniedException.class, () ->
-                orderService.cancelOrder(1, OTHER_USER_ID, false));
+                orderService.cancelOrder(ORDER_ID, OTHER_USER_ID, false));
 
         verify(orderDao, never()).save(any(Order.class));
+        verify(stockReservations, never()).release(anyInt());
     }
 
     @Test
     void cancelOrder_shouldThrowWhenAlreadyCancelled() {
         testOrder.setStatus(Order.OrderStatus.CANCELLED);
-        when(orderDao.findWithItemsById(1)).thenReturn(Optional.of(testOrder));
+        when(orderDao.findWithItemsById(ORDER_ID)).thenReturn(Optional.of(testOrder));
 
-        assertThrows(BusinessRuleException.class, () -> orderService.cancelOrder(1));
+        assertThrows(BusinessRuleException.class, () -> orderService.cancelOrder(ORDER_ID));
+    }
+
+    // ------------------------------------------- operations other services call
+
+    @Test
+    void summary_shouldDescribeTheOrderWithoutItsInternals() {
+        testOrder.addItem(new OrderItem(1, 2));
+        testOrder.addItem(new OrderItem(2, 1));
+        when(orderDao.findWithItemsById(ORDER_ID)).thenReturn(Optional.of(testOrder));
+
+        OrderService.OrderSummary summary = orderService.summary(ORDER_ID);
+
+        assertEquals(OWNER_ID, summary.customerId());
+        assertEquals("CREATED", summary.status());
+        assertEquals(0, new BigDecimal("9.00").compareTo(summary.totalAmount()));
+        assertEquals(2, summary.itemCount());
+    }
+
+    @Test
+    void recordPaymentSucceeded_shouldMarkACreatedOrderPaid() {
+        when(orderDao.findById(ORDER_ID)).thenReturn(Optional.of(testOrder));
+
+        assertTrue(orderService.recordPaymentSucceeded(ORDER_ID, 7));
+
+        assertEquals(Order.OrderStatus.PAID, testOrder.getStatus());
+    }
+
+    /** The same payment reported twice is one payment, not a conflict. */
+    @Test
+    void recordPaymentSucceeded_shouldTreatARepeatAsDone() {
+        testOrder.setStatus(Order.OrderStatus.PAID);
+        when(orderDao.findById(ORDER_ID)).thenReturn(Optional.of(testOrder));
+
+        assertTrue(orderService.recordPaymentSucceeded(ORDER_ID, 7));
+
+        verify(orderDao, never()).save(any(Order.class));
+    }
+
+    /**
+     * A payment for an order cancelled meanwhile must not revive it: its stock has
+     * already gone back to the catalogue. Refused by return value, not exception,
+     * so the payment's own record is not rolled back with it.
+     */
+    @Test
+    void recordPaymentSucceeded_shouldRefuseToReviveACancelledOrder() {
+        testOrder.setStatus(Order.OrderStatus.CANCELLED);
+        when(orderDao.findById(ORDER_ID)).thenReturn(Optional.of(testOrder));
+
+        assertFalse(orderService.recordPaymentSucceeded(ORDER_ID, 7));
+
+        assertEquals(Order.OrderStatus.CANCELLED, testOrder.getStatus());
+        verify(orderDao, never()).save(any(Order.class));
+    }
+
+    /** Refunds cover dispatched orders too, which the state machine forbids; this path allows them. */
+    @Test
+    void recordPaymentRefunded_shouldRefundADeliveredOrderAndReturnItsStock() {
+        testOrder.setStatus(Order.OrderStatus.DELIVERED);
+        when(orderDao.findWithItemsById(ORDER_ID)).thenReturn(Optional.of(testOrder));
+
+        orderService.recordPaymentRefunded(ORDER_ID, 7);
+
+        assertEquals(Order.OrderStatus.REFUNDED, testOrder.getStatus());
+        verify(stockReservations).release(ORDER_ID);
+    }
+
+    @Test
+    void recordPaymentRefunded_shouldTreatARepeatAsDone() {
+        testOrder.setStatus(Order.OrderStatus.REFUNDED);
+        when(orderDao.findWithItemsById(ORDER_ID)).thenReturn(Optional.of(testOrder));
+
+        orderService.recordPaymentRefunded(ORDER_ID, 7);
+
+        verify(stockReservations, never()).release(anyInt());
+        verify(orderDao, never()).save(any(Order.class));
     }
 }

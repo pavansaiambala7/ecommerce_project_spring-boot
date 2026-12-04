@@ -3,32 +3,39 @@ package com.shopkart.order.service;
 import java.math.BigDecimal;
 import java.util.List;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.shopkart.order.dao.OrderDao;
-import com.shopkart.product.dao.productDao;
-import com.shopkart.user.dao.userDao;
 import com.shopkart.common.exception.BusinessRuleException;
 import com.shopkart.common.exception.ResourceNotFoundException;
+import com.shopkart.order.client.StockReservations;
+import com.shopkart.order.client.StockReservations.ReservedLine;
+import com.shopkart.order.client.UserDirectory;
+import com.shopkart.order.dao.OrderDao;
 import com.shopkart.order.model.Order;
 import com.shopkart.order.model.OrderItem;
-import com.shopkart.product.model.Product;
 import com.shopkart.order.model.ShippingAddress;
-import com.shopkart.user.model.User;
 
 @Service
 public class OrderService {
 
-    private final OrderDao orderDao;
-    private final userDao userDao;
-    private final productDao productDao;
+    private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
-    public OrderService(OrderDao orderDao, userDao userDao, productDao productDao) {
+    /** What other services may know about an order. Shaped like GET /internal/orders/{id}. */
+    public record OrderSummary(int id, int customerId, String status, BigDecimal totalAmount, int itemCount) {
+    }
+
+    private final OrderDao orderDao;
+    private final UserDirectory userDirectory;
+    private final StockReservations stockReservations;
+
+    public OrderService(OrderDao orderDao, UserDirectory userDirectory, StockReservations stockReservations) {
         this.orderDao = orderDao;
-        this.userDao = userDao;
-        this.productDao = productDao;
+        this.userDirectory = userDirectory;
+        this.stockReservations = stockReservations;
     }
 
     @Transactional
@@ -45,42 +52,41 @@ public class OrderService {
         if (items == null || items.isEmpty()) {
             throw new BusinessRuleException("An order must contain at least one item.");
         }
-
-        User user = userDao.getUserById(userId);
-        if (user == null) {
+        if (userDirectory.findUsers(List.of(userId)).isEmpty()) {
             throw ResourceNotFoundException.of("User", userId);
         }
-
-        Order order = new Order();
-        order.setCustomer(user);
-        order.setStatus(Order.OrderStatus.CREATED);
-        order.setShippingAddress(shipping);
-
-        BigDecimal total = BigDecimal.ZERO;
         for (OrderItem item : items) {
             if (item.getQuantity() <= 0) {
                 throw new BusinessRuleException("Item quantity must be greater than zero.");
             }
-            int productId = item.getProduct().getId();
+        }
 
-            // PESSIMISTIC_WRITE: holds the row until commit so two concurrent
-            // checkouts cannot both observe sufficient stock and oversell.
-            Product product = productDao.findWithLockById(productId)
-                    .orElseThrow(() -> ResourceNotFoundException.of("Product", productId));
+        Order order = new Order();
+        order.setCustomerId(userId);
+        order.setStatus(Order.OrderStatus.CREATED);
+        order.setShippingAddress(shipping);
+        // Saved first because the reservation is keyed by the order id. Everything
+        // here is one transaction, so an order whose stock cannot be taken rolls
+        // back with it and never becomes visible.
+        order = orderDao.save(order);
 
-            if (product.getQuantity() < item.getQuantity()) {
-                throw new BusinessRuleException(
-                        "Insufficient stock for product: " + product.getName()
-                                + " (requested " + item.getQuantity() + ", available " + product.getQuantity() + ")");
-            }
+        // The check and decrement that used to happen here under a row lock on the
+        // product now happen in Product, which owns those rows: all lines or none.
+        List<ReservedLine> reserved = stockReservations.reserve(order.getId(), items.stream()
+                .map(item -> new StockReservations.Line(item.getProductId(), item.getQuantity()))
+                .toList());
 
-            item.setPrice(product.getPrice());
-            item.setProduct(product);
+        BigDecimal total = BigDecimal.ZERO;
+        for (int i = 0; i < items.size(); i++) {
+            OrderItem item = items.get(i);
+            ReservedLine line = reserved.get(i);
+            // Price, name and photo as they were when the stock was taken: the
+            // order records what was bought, whatever the catalogue does later.
+            item.setPrice(line.unitPrice());
+            item.setProductName(line.name());
+            item.setImageUrl(line.imageUrl());
             order.addItem(item);
             total = total.add(item.getLineTotal());
-
-            product.setQuantity(product.getQuantity() - item.getQuantity());
-            productDao.save(product);
         }
 
         order.setTotalAmount(total);
@@ -134,7 +140,7 @@ public class OrderService {
                     "An order cannot move from " + current + " to " + newStatus + ".");
         }
         if (current.holdsStock() && !newStatus.holdsStock()) {
-            restoreStock(order);
+            releaseStock(order);
         }
 
         order.setStatus(newStatus);
@@ -171,25 +177,80 @@ public class OrderService {
         // them when the payment failed, and restoring again here would credit
         // the catalogue twice for stock it only ever took once.
         if (order.getStatus().holdsStock()) {
-            restoreStock(order);
+            releaseStock(order);
         }
         order.setStatus(Order.OrderStatus.CANCELLED);
         return orderDao.save(order);
     }
 
+    // ------------------------------------------------- called by other services
+
+    /** Shaped like GET /internal/orders/{id}. */
+    @Transactional(readOnly = true)
+    public OrderSummary summary(int orderId) {
+        Order order = orderDao.findWithItemsById(orderId)
+                .orElseThrow(() -> ResourceNotFoundException.of("Order", orderId));
+        return new OrderSummary(order.getId(), order.getCustomerId(), order.getStatus().name(),
+                order.getTotalAmount(), order.getItems().size());
+    }
+
     /**
-     * Returns reserved stock to the catalogue. Locks each row so a concurrent
-     * checkout cannot interleave with the restore and lose an update.
+     * Records that an order has been paid. Shaped like
+     * POST /internal/orders/{id}/payment-succeeded.
+     *
+     * <p>Goes through {@code canTransitionTo}, unlike the monolith's settle(),
+     * which set PAID unconditionally and so could re-activate a cancelled order
+     * whose stock had already been returned. A refusal is reported, not thrown:
+     * the caller's own transaction must not be rolled back by it.
+     *
+     * @return true when the order is PAID, including when it already was
      */
     @Transactional
-    public void restoreStock(Order order) {
-        for (OrderItem item : order.getItems()) {
-            int productId = item.getProduct().getId();
-            Product product = productDao.findWithLockById(productId)
-                    .orElseThrow(() -> ResourceNotFoundException.of("Product", productId));
-            product.setQuantity(product.getQuantity() + item.getQuantity());
-            productDao.save(product);
+    public boolean recordPaymentSucceeded(int orderId, int paymentId) {
+        Order order = orderDao.findById(orderId)
+                .orElseThrow(() -> ResourceNotFoundException.of("Order", orderId));
+        // A repeat of the same payment's success is a no-op, not a conflict.
+        if (order.getStatus() == Order.OrderStatus.PAID) {
+            return true;
         }
+        if (!order.getStatus().canTransitionTo(Order.OrderStatus.PAID)) {
+            log.warn("Payment {} succeeded for order {}, which is {} and cannot become PAID",
+                    paymentId, orderId, order.getStatus());
+            return false;
+        }
+        order.setStatus(Order.OrderStatus.PAID);
+        orderDao.save(order);
+        return true;
+    }
+
+    /**
+     * Records that an order's payment was refunded. Shaped like
+     * POST /internal/orders/{id}/payment-refunded.
+     *
+     * <p>Deliberately bypasses {@code canTransitionTo}: refunds are issued for
+     * SHIPPED and DELIVERED orders too, which the state machine does not allow
+     * to become REFUNDED. This keeps what PaymentService.refundPayment did.
+     */
+    @Transactional
+    public void recordPaymentRefunded(int orderId, int paymentId) {
+        Order order = orderDao.findWithItemsById(orderId)
+                .orElseThrow(() -> ResourceNotFoundException.of("Order", orderId));
+        if (order.getStatus() == Order.OrderStatus.REFUNDED) {
+            return;
+        }
+        if (order.getStatus().holdsStock()) {
+            releaseStock(order);
+        }
+        order.setStatus(Order.OrderStatus.REFUNDED);
+        orderDao.save(order);
+    }
+
+    /**
+     * Returns the order's units to the catalogue. Product locks the rows and
+     * ignores a release it has already applied, so this is safe to repeat.
+     */
+    private void releaseStock(Order order) {
+        stockReservations.release(order.getId());
     }
 
     @Transactional(readOnly = true)
@@ -198,7 +259,7 @@ public class OrderService {
     }
 
     private void assertVisible(Order order, int callerId, boolean callerIsAdmin) {
-        if (!callerIsAdmin && order.getCustomer().getId() != callerId) {
+        if (!callerIsAdmin && order.getCustomerId() != callerId) {
             throw new AccessDeniedException("You do not have access to this order.");
         }
     }

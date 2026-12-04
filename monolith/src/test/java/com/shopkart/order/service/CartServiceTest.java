@@ -1,9 +1,5 @@
 package com.shopkart.order.service;
 
-import com.shopkart.user.service.AddressService;
-import com.shopkart.product.service.productService;
-import com.shopkart.user.service.userService;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -25,17 +21,23 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import com.shopkart.order.dao.cartDao;
-import com.shopkart.order.dao.cartProductDao;
 import com.shopkart.common.exception.BusinessRuleException;
 import com.shopkart.common.exception.ResourceNotFoundException;
-import com.shopkart.user.model.Address;
+import com.shopkart.order.client.ProductCatalog;
+import com.shopkart.order.client.ProductCatalog.ProductSummary;
+import com.shopkart.order.client.UserDirectory;
+import com.shopkart.order.client.UserDirectory.DeliveryAddress;
+import com.shopkart.order.client.UserDirectory.UserSummary;
+import com.shopkart.order.dao.cartDao;
+import com.shopkart.order.dao.cartProductDao;
 import com.shopkart.order.model.Cart;
 import com.shopkart.order.model.CartProduct;
 import com.shopkart.order.model.Order;
-import com.shopkart.product.model.Product;
-import com.shopkart.user.model.User;
 
+/**
+ * Cart behaviour with Product and User behind their client interfaces, which is
+ * how the cart reaches them once those are separate services.
+ */
 @ExtendWith(MockitoExtension.class)
 class CartServiceTest {
 
@@ -48,55 +50,47 @@ class CartServiceTest {
 	private cartProductDao cartProductDao;
 
 	@Mock
-	private productService productService;
+	private ProductCatalog productCatalog;
 
 	@Mock
-	private userService userService;
+	private UserDirectory userDirectory;
 
 	@Mock
 	private OrderService orderService;
 
-	@Mock
-	private AddressService addressService;
-
 	@InjectMocks
 	private cartService cartService;
 
-	private User user;
 	private Cart cart;
-	private Product product;
+	private ProductSummary product;
 
 	@BeforeEach
 	void setUp() {
-		user = new User();
-		user.setId(USER_ID);
-		user.setUsername("shopper");
-
-		cart = new Cart(user);
+		cart = new Cart(USER_ID);
 		cart.setId(11);
+		product = apple(new BigDecimal("2.50"));
+	}
 
-		product = new Product();
-		product.setId(3);
-		product.setName("Apple");
-		product.setPrice(new BigDecimal("2.50"));
-		product.setQuantity(10);
+	private static ProductSummary apple(BigDecimal price) {
+		return new ProductSummary(3, "Apple", price, null, "https://img/apple.webp", 10);
 	}
 
 	@Test
 	void getOrCreateCart_shouldCreateWhenAbsent() {
 		when(cartDao.findByCustomerId(USER_ID)).thenReturn(Optional.empty());
-		when(userService.requireUserById(USER_ID)).thenReturn(user);
+		when(userDirectory.findUsers(List.of(USER_ID)))
+				.thenReturn(List.of(new UserSummary(USER_ID, "shopper", "shopper@example.com")));
 		when(cartDao.save(any(Cart.class))).thenAnswer(i -> i.getArgument(0));
 
 		Cart result = cartService.getOrCreateCart(USER_ID);
 
-		assertEquals(USER_ID, result.getCustomer().getId());
+		assertEquals(USER_ID, result.getCustomerId());
 	}
 
 	@Test
 	void addItem_shouldCreateNewLine() {
 		when(cartDao.findByCustomerId(USER_ID)).thenReturn(Optional.of(cart));
-		when(productService.requireProduct(3)).thenReturn(product);
+		when(productCatalog.findProducts(List.of(3))).thenReturn(List.of(product));
 		when(cartProductDao.findByCartIdAndProductId(11, 3)).thenReturn(Optional.empty());
 		when(cartProductDao.save(any(CartProduct.class))).thenAnswer(i -> i.getArgument(0));
 
@@ -108,9 +102,9 @@ class CartServiceTest {
 	/** Adding the same product twice accumulates rather than duplicating a row. */
 	@Test
 	void addItem_shouldAccumulateOntoExistingLine() {
-		CartProduct existing = new CartProduct(cart, product, 2);
+		CartProduct existing = new CartProduct(cart, 3, 2);
 		when(cartDao.findByCustomerId(USER_ID)).thenReturn(Optional.of(cart));
-		when(productService.requireProduct(3)).thenReturn(product);
+		when(productCatalog.findProducts(List.of(3))).thenReturn(List.of(product));
 		when(cartProductDao.findByCartIdAndProductId(11, 3)).thenReturn(Optional.of(existing));
 		when(cartProductDao.save(any(CartProduct.class))).thenAnswer(i -> i.getArgument(0));
 
@@ -122,10 +116,21 @@ class CartServiceTest {
 	@Test
 	void addItem_shouldRejectQuantityBeyondStock() {
 		when(cartDao.findByCustomerId(USER_ID)).thenReturn(Optional.of(cart));
-		when(productService.requireProduct(3)).thenReturn(product);
+		when(productCatalog.findProducts(List.of(3))).thenReturn(List.of(product));
 		when(cartProductDao.findByCartIdAndProductId(11, 3)).thenReturn(Optional.empty());
 
 		assertThrows(BusinessRuleException.class, () -> cartService.addItem(USER_ID, 3, 99));
+
+		verify(cartProductDao, never()).save(any(CartProduct.class));
+	}
+
+	/** An unknown product is a 404, as it was when the cart looked it up itself. */
+	@Test
+	void addItem_shouldRejectAnUnknownProduct() {
+		when(cartDao.findByCustomerId(USER_ID)).thenReturn(Optional.of(cart));
+		when(productCatalog.findProducts(List.of(3))).thenReturn(List.of());
+
+		assertThrows(ResourceNotFoundException.class, () -> cartService.addItem(USER_ID, 3, 1));
 
 		verify(cartProductDao, never()).save(any(CartProduct.class));
 	}
@@ -148,30 +153,29 @@ class CartServiceTest {
 		assertThrows(ResourceNotFoundException.class, () -> cartService.updateQuantity(USER_ID, 3, 2));
 	}
 
+	/**
+	 * Was {@code getTotal_shouldSumLineTotalsExactly}. The cart total is now
+	 * computed where the live prices are read - the cart view - and the
+	 * standalone getTotal had no caller, so the same check moves there: three at
+	 * 0.10 must total exactly 0.30, not a binary-floating-point approximation.
+	 */
 	@Test
-	void getTotal_shouldSumLineTotalsExactly() {
-		product.setPrice(new BigDecimal("0.10"));
-		cart.getItems().add(new CartProduct(cart, product, 3));
+	void view_shouldSumLineTotalsExactly() {
+		cart.getItems().add(new CartProduct(cart, 3, 3));
 		when(cartDao.findByCustomerId(USER_ID)).thenReturn(Optional.of(cart));
+		when(productCatalog.findProducts(List.of(3))).thenReturn(List.of(apple(new BigDecimal("0.10"))));
 
-		assertEquals(0, new BigDecimal("0.30").compareTo(cartService.getTotal(USER_ID)));
+		assertEquals(0, new BigDecimal("0.30").compareTo(cartService.view(USER_ID).getTotal()));
 	}
 
-	private Address homeAddress() {
-		Address address = new Address();
-		address.setId(4);
-		address.setFullName("Asha Rao");
-		address.setPhone("9876543210");
-		address.setLine1("12, MG Road");
-		address.setCity("Bengaluru");
-		address.setState("Karnataka");
-		address.setPincode("560001");
-		return address;
+	private DeliveryAddress homeAddress() {
+		return new DeliveryAddress("Asha Rao", "9876543210", "12, MG Road", null, null,
+				"Bengaluru", "Karnataka", "560001");
 	}
 
 	@Test
 	void checkout_shouldRejectAnEmptyCart() {
-		when(addressService.requireOwned(USER_ID, 4)).thenReturn(homeAddress());
+		when(userDirectory.requireAddress(USER_ID, 4)).thenReturn(homeAddress());
 		when(cartDao.findByCustomerId(USER_ID)).thenReturn(Optional.of(cart));
 
 		assertThrows(BusinessRuleException.class, () -> cartService.checkout(USER_ID, 4));
@@ -181,11 +185,11 @@ class CartServiceTest {
 
 	@Test
 	void checkout_shouldCreateAnOrderShippedToTheChosenAddressAndEmptyTheCart() {
-		cart.getItems().add(new CartProduct(cart, product, 2));
+		cart.getItems().add(new CartProduct(cart, 3, 2));
 		Order order = new Order();
 		order.setId(77);
 
-		when(addressService.requireOwned(USER_ID, 4)).thenReturn(homeAddress());
+		when(userDirectory.requireAddress(USER_ID, 4)).thenReturn(homeAddress());
 		when(cartDao.findByCustomerId(USER_ID)).thenReturn(Optional.of(cart));
 		when(orderService.createOrder(anyInt(), anyList(), any())).thenReturn(order);
 
@@ -200,7 +204,7 @@ class CartServiceTest {
 
 	@Test
 	void checkout_shouldRefuseAnAddressTheCallerDoesNotOwnBeforeTouchingTheCart() {
-		when(addressService.requireOwned(USER_ID, 999))
+		when(userDirectory.requireAddress(USER_ID, 999))
 				.thenThrow(ResourceNotFoundException.of("Address", 999));
 
 		assertThrows(ResourceNotFoundException.class, () -> cartService.checkout(USER_ID, 999));

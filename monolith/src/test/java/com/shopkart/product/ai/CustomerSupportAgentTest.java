@@ -24,7 +24,7 @@ import org.mockito.quality.Strictness;
 
 import com.shopkart.product.dto.CatalogueQuery;
 import com.shopkart.product.dto.ProductResponse;
-import com.shopkart.order.service.OrderService;
+import com.shopkart.product.client.OrderLookup;
 
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
@@ -42,7 +42,7 @@ class CustomerSupportAgentTest {
     private CatalogueSearchService catalogueSearchService;
 
     @Mock
-    private OrderService orderService;
+    private OrderLookup orderLookup;
 
     private CustomerSupportAgent customerSupportAgent;
 
@@ -53,7 +53,7 @@ class CustomerSupportAgentTest {
         // Constructed explicitly rather than with @InjectMocks: the cache bounds
         // are @Value constructor parameters, and Mockito would inject 0 for them,
         // producing a zero-capacity session cache.
-        customerSupportAgent = new CustomerSupportAgent(chatModel, catalogueSearchService, orderService, 100, 60);
+        customerSupportAgent = new CustomerSupportAgent(chatModel, catalogueSearchService, orderLookup, 100, 60);
         when(catalogueSearchService.search(any())).thenReturn(new CatalogueSearchService.Page(List.of(), 0, 0, 6));
     }
 

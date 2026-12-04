@@ -12,7 +12,7 @@ import com.shopkart.order.model.Cart;
 public interface cartDao extends JpaRepository<Cart, Integer> {
 
     /** Loads a cart with its lines and their products in one query. */
-    @EntityGraph(attributePaths = { "items", "items.product", "items.product.category" })
+    @EntityGraph(attributePaths = { "items" })
     Optional<Cart> findByCustomerId(int customerId);
 
     boolean existsByCustomerId(int customerId);

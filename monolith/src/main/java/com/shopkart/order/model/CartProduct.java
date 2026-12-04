@@ -1,9 +1,5 @@
 package com.shopkart.order.model;
 
-import com.shopkart.product.model.Product;
-
-import java.math.BigDecimal;
-
 import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import jakarta.persistence.Column;
@@ -15,6 +11,14 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.MapsId;
 import jakarta.persistence.Table;
 
+/**
+ * One line of a cart: a product id and how many.
+ *
+ * <p>The product is referenced by the id inside the composite key only. Its
+ * name, price, photo and stock belong to the Product service and are read fresh
+ * whenever the cart is shown, which is why there is no line-total method here
+ * any more: the price is not this entity's to know.
+ */
 @Entity
 @Table(name = "cart_product")
 public class CartProduct {
@@ -28,26 +32,20 @@ public class CartProduct {
     @JsonIgnore
     private Cart cart;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @MapsId("productId")
-    @JoinColumn(name = "product_id")
-    private Product product;
-
     /** Added in V7; the join table previously had no way to hold more than one. */
     @Column(nullable = false)
     private int quantity = 1;
 
     public CartProduct() {}
 
-    public CartProduct(Cart cart, Product product, int quantity) {
+    public CartProduct(Cart cart, int productId, int quantity) {
         this.cart = cart;
-        this.product = product;
         this.quantity = quantity;
-        this.id = new CartProductId(cart.getId(), product.getId());
+        this.id = new CartProductId(cart.getId(), productId);
     }
 
-    public BigDecimal getLineTotal() {
-        return product.getPrice().multiply(BigDecimal.valueOf(quantity));
+    public int getProductId() {
+        return id.getProductId();
     }
 
     public CartProductId getId() {
@@ -64,14 +62,6 @@ public class CartProduct {
 
     public void setCart(Cart cart) {
         this.cart = cart;
-    }
-
-    public Product getProduct() {
-        return product;
-    }
-
-    public void setProduct(Product product) {
-        this.product = product;
     }
 
     public int getQuantity() {

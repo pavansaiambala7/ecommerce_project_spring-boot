@@ -1,7 +1,5 @@
 package com.shopkart.payment.model;
 
-import com.shopkart.order.model.Order;
-
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
@@ -9,12 +7,9 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
-import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.JoinColumn;
-import jakarta.persistence.OneToOne;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
 
@@ -26,9 +21,19 @@ public class Payment {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private int id;
 
-    @OneToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "order_id", nullable = false, unique = true)
-    private Order order;
+    /**
+     * The order, by id: orders belong to the Order service. One payment per order
+     * is still enforced, by the unique constraint on the column.
+     */
+    @Column(name = "order_id", nullable = false, unique = true)
+    private int orderId;
+
+    /**
+     * Who the order belongs to, copied from Order when the payment is created, so
+     * that checking who may see a payment does not need to ask Order every time.
+     */
+    @Column(name = "customer_id", nullable = false)
+    private int customerId;
 
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal amount = BigDecimal.ZERO;
@@ -85,12 +90,20 @@ public class Payment {
         this.id = id;
     }
 
-    public Order getOrder() {
-        return order;
+    public int getOrderId() {
+        return orderId;
     }
 
-    public void setOrder(Order order) {
-        this.order = order;
+    public void setOrderId(int orderId) {
+        this.orderId = orderId;
+    }
+
+    public int getCustomerId() {
+        return customerId;
+    }
+
+    public void setCustomerId(int customerId) {
+        this.customerId = customerId;
     }
 
     public BigDecimal getAmount() {

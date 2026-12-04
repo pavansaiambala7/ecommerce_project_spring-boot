@@ -1,24 +1,24 @@
 package com.shopkart.order.model;
 
-import com.shopkart.user.model.User;
-
 import java.util.ArrayList;
 import java.util.List;
 
 import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OneToMany;
-import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
 
 /**
  * A customer's shopping cart. Exactly one per customer, enforced by the unique
  * constraint added in V7.
+ *
+ * <p>The customer is held as an id. Customers belong to the User service, so a
+ * JPA association here would have to cross a service boundary.
  */
 @Entity
 @Table(name = "cart")
@@ -28,9 +28,8 @@ public class Cart {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private int id;
 
-    @OneToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "customer_id", nullable = false, unique = true)
-    private User customer;
+    @Column(name = "customer_id", nullable = false, unique = true)
+    private int customerId;
 
     @OneToMany(mappedBy = "cart", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private List<CartProduct> items = new ArrayList<>();
@@ -38,8 +37,8 @@ public class Cart {
     public Cart() {
     }
 
-    public Cart(User customer) {
-        this.customer = customer;
+    public Cart(int customerId) {
+        this.customerId = customerId;
     }
 
     public void addItem(CartProduct item) {
@@ -55,12 +54,12 @@ public class Cart {
         this.id = id;
     }
 
-    public User getCustomer() {
-        return customer;
+    public int getCustomerId() {
+        return customerId;
     }
 
-    public void setCustomer(User customer) {
-        this.customer = customer;
+    public void setCustomerId(int customerId) {
+        this.customerId = customerId;
     }
 
     public List<CartProduct> getItems() {

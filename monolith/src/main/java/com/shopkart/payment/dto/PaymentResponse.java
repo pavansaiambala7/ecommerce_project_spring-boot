@@ -24,9 +24,7 @@ public class PaymentResponse {
         }
         PaymentResponse dto = new PaymentResponse();
         dto.id = payment.getId();
-        if (payment.getOrder() != null) {
-            dto.orderId = payment.getOrder().getId();
-        }
+        dto.orderId = payment.getOrderId();
         dto.amount = payment.getAmount();
         dto.method = payment.getMethod() == null ? null : payment.getMethod().name();
         dto.status = payment.getStatus() == null ? null : payment.getStatus().name();

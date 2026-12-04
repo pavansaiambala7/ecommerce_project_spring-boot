@@ -16,7 +16,7 @@ import org.springframework.test.context.ActiveProfiles;
 
 import com.shopkart.user.dto.AddressRequest;
 import com.shopkart.user.model.Address;
-import com.shopkart.order.model.CartProduct;
+import com.shopkart.order.dto.CartResponse;
 import com.shopkart.support.PostgresTestBase;
 
 /**
@@ -88,13 +88,16 @@ class CartIntegrationTest extends PostgresTestBase {
 	void removeItem_shouldLeaveTheTotalMatchingWhatIsLeft() {
 		cartService.addItem(customerId, firstProductId, 2);
 		cartService.addItem(customerId, secondProductId, 3);
-		CartProduct remaining = cartService.getItems(customerId).stream()
-				.filter(line -> line.getProduct().getId() == secondProductId)
-				.findFirst().orElseThrow();
 
 		cartService.removeItem(customerId, firstProductId);
 
-		assertEquals(0, remaining.getLineTotal().compareTo(cartService.getTotal(customerId)));
+		// Checked on the cart as the storefront receives it, with live prices.
+		CartResponse cart = cartService.view(customerId);
+		CartResponse.Item remaining = cart.getItems().stream()
+				.filter(line -> line.getProductId() == secondProductId)
+				.findFirst().orElseThrow();
+		assertEquals(1, cart.getItems().size());
+		assertEquals(0, remaining.getLineTotal().compareTo(cart.getTotal()));
 	}
 
 	@Test

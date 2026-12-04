@@ -205,3 +205,21 @@ Each already has a covering index except `order_items.product_id`, which gets
   rate limiter.
 - The categories' `parent_id` points at rows with *higher* ids (V14 added the parents later), so
   `data.sql` inserts top-level categories first.
+
+## 7. Found while drawing the boundaries (phase 1)
+
+12. **Payment needs idempotency too.** The prompt assigns `IdempotencyService` and
+    `idempotent_request` to Order, but `PaymentApiController` also accepts an `Idempotency-Key`
+    and called Order's service directly. The service holds nothing domain-specific - JDBC,
+    Jackson and a response envelope - so it moved to `common`, and each service that uses it
+    (Order, Payment) keeps its own `idempotent_request` table in its own database.
+
+13. **A dead query reached across the boundary.** `cartProductDao.getProductByCartID` selected
+    Product entities from Order's repository. It had no callers; it is deleted.
+
+14. **String-typed paths hid three more couplings.** Two `@EntityGraph`s on `OrderDao` named
+    `customer` and `items.product`, and one on `cartDao` named `items.product.category`. They are
+    strings, so neither the compiler nor ArchUnit sees them; Hibernate rejects them at startup. A
+    derived query, `findByCartIdAndProductId`, likewise reached the product id through the
+    removed association and is now written out. Native SQL was scanned for the same thing and is
+    clean: no module's SQL names another module's table.

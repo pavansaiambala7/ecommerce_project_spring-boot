@@ -18,7 +18,7 @@ import com.shopkart.common.api.ApiResponse;
 import com.shopkart.payment.dto.PaymentRequest;
 import com.shopkart.payment.dto.PaymentResponse;
 import com.shopkart.common.exception.ResourceNotFoundException;
-import com.shopkart.order.idempotency.IdempotencyService;
+import com.shopkart.common.idempotency.IdempotencyService;
 import com.shopkart.payment.model.Payment;
 import com.shopkart.user.security.AppUserDetails;
 import com.shopkart.payment.service.PaymentService;

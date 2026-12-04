@@ -12,7 +12,7 @@ import com.shopkart.support.PostgresTestBase;
  */
 @SpringBootTest
 @ActiveProfiles("test")
-class JtSpringProjectApplicationTests extends PostgresTestBase {
+class MonolithApplicationTests extends PostgresTestBase {
 
 	@Test
 	void contextLoads() {

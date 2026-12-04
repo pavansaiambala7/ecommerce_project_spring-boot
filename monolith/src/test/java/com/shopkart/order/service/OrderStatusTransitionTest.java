@@ -11,6 +11,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -19,19 +22,16 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import com.shopkart.order.client.StockReservations;
+import com.shopkart.order.client.UserDirectory;
 import com.shopkart.order.dao.OrderDao;
-import com.shopkart.product.dao.productDao;
-import com.shopkart.user.dao.userDao;
 import com.shopkart.common.exception.BusinessRuleException;
 import com.shopkart.order.model.Order;
 import com.shopkart.order.model.Order.OrderStatus;
 import com.shopkart.order.model.OrderItem;
-import com.shopkart.product.model.Product;
-import com.shopkart.user.model.User;
 
 /**
  * An order's status decides whether stock is held and whether money is owed,
@@ -43,6 +43,12 @@ import com.shopkart.user.model.User;
  * was given. The damaging move is not the obvious one. CANCELLED to PAID
  * re-activates an order whose units were already returned to the catalogue,
  * and nothing takes them again.
+ *
+ * <p>Stock now lives in Product and is returned through {@link StockReservations}.
+ * A small fake stands in for it, so the arithmetic below still reads as units on
+ * a shelf. Its release is deliberately not idempotent, unlike the real one: that
+ * is what lets these tests catch Order itself releasing twice, which Product's
+ * idempotency would otherwise hide.
  */
 @ExtendWith(MockitoExtension.class)
 class OrderStatusTransitionTest {
@@ -52,44 +58,61 @@ class OrderStatusTransitionTest {
 	private static final int ORDERED_QUANTITY = 3;
 	private static final int STOCK_ON_HAND = 10;
 
+	/**
+	 * Product's stock, reduced to what these tests need: units on a shelf, and
+	 * what each order took. Release adds the order's units back every time it is
+	 * called, so calling it twice shows up as stock counted twice.
+	 */
+	private static final class ShelfStock implements StockReservations {
+		final Map<Integer, Integer> shelf = new HashMap<>();
+		final Map<Integer, Line> taken = new HashMap<>();
+
+		@Override
+		public List<ReservedLine> reserve(int reservationId, List<Line> lines) {
+			throw new UnsupportedOperationException("these tests start from an order already placed");
+		}
+
+		@Override
+		public void release(int reservationId) {
+			Line line = taken.get(reservationId);
+			if (line != null) {
+				shelf.merge(line.productId(), line.quantity(), Integer::sum);
+			}
+		}
+
+		int quantity(int productId) {
+			return shelf.get(productId);
+		}
+	}
+
 	@Mock
 	private OrderDao orderDao;
 	@Mock
-	private userDao userDao;
-	@Mock
-	private productDao productDao;
+	private UserDirectory userDirectory;
 
-	@InjectMocks
+	private ShelfStock stock;
 	private OrderService orderService;
-
 	private Order order;
-	private Product product;
 
 	@BeforeEach
 	void setUp() {
-		User customer = new User();
-		customer.setId(1);
+		// An order already placed: its units are off the shelf, held by it.
+		stock = new ShelfStock();
+		stock.shelf.put(PRODUCT_ID, STOCK_ON_HAND);
+		stock.taken.put(ORDER_ID, new StockReservations.Line(PRODUCT_ID, ORDERED_QUANTITY));
+		orderService = new OrderService(orderDao, userDirectory, stock);
 
-		product = new Product();
-		product.setId(PRODUCT_ID);
-		product.setName("Apple");
-		product.setPrice(new BigDecimal("3.00"));
-		product.setQuantity(STOCK_ON_HAND);
-
-		OrderItem item = new OrderItem();
-		item.setProduct(product);
-		item.setQuantity(ORDERED_QUANTITY);
-		item.setPrice(product.getPrice());
+		OrderItem item = new OrderItem(PRODUCT_ID, ORDERED_QUANTITY);
+		item.setPrice(new BigDecimal("3.00"));
 
 		order = new Order();
 		order.setId(ORDER_ID);
-		order.setCustomer(customer);
+		order.setCustomerId(1);
 		order.setTotalAmount(new BigDecimal("9.00"));
 		order.addItem(item);
 
 		lenient().when(orderDao.findWithItemsById(ORDER_ID)).thenReturn(Optional.of(order));
 		lenient().when(orderDao.save(any(Order.class))).thenAnswer(call -> call.getArgument(0));
-		lenient().when(productDao.findWithLockById(PRODUCT_ID)).thenReturn(Optional.of(product));
 	}
 
 	// ------------------------------------------------------------- legal moves
@@ -164,7 +187,7 @@ class OrderStatusTransitionTest {
 
 		orderService.updateOrderStatus(ORDER_ID, OrderStatus.REFUNDED);
 
-		assertEquals(STOCK_ON_HAND + ORDERED_QUANTITY, product.getQuantity(),
+		assertEquals(STOCK_ON_HAND + ORDERED_QUANTITY, stock.quantity(PRODUCT_ID),
 				"refunding released the money, so it must release the units too");
 	}
 
@@ -174,21 +197,21 @@ class OrderStatusTransitionTest {
 
 		orderService.updateOrderStatus(ORDER_ID, OrderStatus.FAILED);
 
-		assertEquals(STOCK_ON_HAND + ORDERED_QUANTITY, product.getQuantity());
+		assertEquals(STOCK_ON_HAND + ORDERED_QUANTITY, stock.quantity(PRODUCT_ID));
 	}
 
 	@Test
 	void doesNotReturnStockTwiceWhenAFailedOrderIsThenCancelled() {
 		order.setStatus(OrderStatus.CREATED);
 		orderService.updateOrderStatus(ORDER_ID, OrderStatus.FAILED);
-		int afterFailure = product.getQuantity();
+		int afterFailure = stock.quantity(PRODUCT_ID);
 
 		orderService.cancelOrder(ORDER_ID);
 
 		// Cancelling tidies up an order that already released its units. A
 		// second restore here would credit the catalogue for stock it took once
 		// and hand it out twice - the mirror image of overselling.
-		assertEquals(afterFailure, product.getQuantity(),
+		assertEquals(afterFailure, stock.quantity(PRODUCT_ID),
 				"stock was restored twice for one order");
 	}
 
@@ -198,7 +221,7 @@ class OrderStatusTransitionTest {
 
 		orderService.cancelOrder(ORDER_ID);
 
-		assertEquals(STOCK_ON_HAND + ORDERED_QUANTITY, product.getQuantity());
+		assertEquals(STOCK_ON_HAND + ORDERED_QUANTITY, stock.quantity(PRODUCT_ID));
 	}
 
 	// ------------------------------------------------------------------ no-ops
@@ -209,6 +232,6 @@ class OrderStatusTransitionTest {
 
 		// A retried request should not fail because the first one worked.
 		assertSame(order, orderService.updateOrderStatus(ORDER_ID, OrderStatus.PAID));
-		assertEquals(STOCK_ON_HAND, product.getQuantity(), "a no-op must not touch stock");
+		assertEquals(STOCK_ON_HAND, stock.quantity(PRODUCT_ID), "a no-op must not touch stock");
 	}
 }

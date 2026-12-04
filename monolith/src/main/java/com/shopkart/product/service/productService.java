@@ -1,5 +1,6 @@
 package com.shopkart.product.service;
 
+import java.util.Collection;
 import java.util.List;
 
 import org.springframework.data.domain.Page;
@@ -37,6 +38,12 @@ public class productService {
 	@Transactional(readOnly = true)
 	public Product getProduct(int id) {
 		return this.productDao.getProduct(id);
+	}
+
+	/** Products by id, for callers that need several at once. Unknown ids are skipped. */
+	@Transactional(readOnly = true)
+	public List<Product> findByIds(Collection<Integer> ids) {
+		return productDao.findAllById(ids);
 	}
 
 	@Transactional(readOnly = true)

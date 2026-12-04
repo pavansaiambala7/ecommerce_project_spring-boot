@@ -16,15 +16,14 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.shopkart.common.api.ApiResponse;
+import com.shopkart.order.client.UserDirectory;
 import com.shopkart.order.dto.OrderRequest;
 import com.shopkart.order.dto.OrderResponse;
 import com.shopkart.order.model.Order;
 import com.shopkart.order.model.OrderItem;
-import com.shopkart.product.model.Product;
 import com.shopkart.order.model.ShippingAddress;
-import com.shopkart.user.security.AppUserDetails;
-import com.shopkart.user.service.AddressService;
 import com.shopkart.order.service.OrderService;
+import com.shopkart.user.security.AppUserDetails;
 
 import jakarta.validation.Valid;
 
@@ -33,11 +32,14 @@ import jakarta.validation.Valid;
 public class OrderApiController {
 
     private final OrderService orderService;
-    private final AddressService addressService;
+    private final UserDirectory userDirectory;
+    private final OrderResponses orderResponses;
 
-    public OrderApiController(OrderService orderService, AddressService addressService) {
+    public OrderApiController(OrderService orderService, UserDirectory userDirectory,
+            OrderResponses orderResponses) {
         this.orderService = orderService;
-        this.addressService = addressService;
+        this.userDirectory = userDirectory;
+        this.orderResponses = orderResponses;
     }
 
     /**
@@ -51,23 +53,16 @@ public class OrderApiController {
     public ResponseEntity<ApiResponse<OrderResponse>> createOrder(
             @AuthenticationPrincipal AppUserDetails principal,
             @Valid @RequestBody OrderRequest request) {
-
-        List<OrderItem> items = request.getItems().stream().map(line -> {
-            OrderItem item = new OrderItem();
-            Product product = new Product();
-            product.setId(line.getProductId());
-            item.setProduct(product);
-            item.setQuantity(line.getQuantity());
-            return item;
-        }).toList();
-
+        List<OrderItem> items = request.getItems().stream()
+                .map(line -> new OrderItem(line.getProductId(), line.getQuantity()))
+                .toList();
         ShippingAddress shipping = request.getAddressId() == null ? null
-                : addressService.requireOwned(principal.getId(), request.getAddressId()).toShippingAddress();
+                : userDirectory.requireAddress(principal.getId(), request.getAddressId()).toShippingAddress();
         Order order = shipping == null
                 ? orderService.createOrder(principal.getId(), items)
                 : orderService.createOrder(principal.getId(), items, shipping);
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.success("Order created successfully", OrderResponse.from(order)));
+                .body(ApiResponse.success("Order created successfully", orderResponses.of(order)));
     }
 
     @GetMapping("/{id}")
@@ -75,26 +70,21 @@ public class OrderApiController {
             @AuthenticationPrincipal AppUserDetails principal,
             @PathVariable int id) {
         Order order = orderService.getOrderForCaller(id, principal.getId(), principal.isAdmin());
-        return ResponseEntity.ok(ApiResponse.success(OrderResponse.from(order)));
+        return ResponseEntity.ok(ApiResponse.success(orderResponses.of(order)));
     }
 
     /** Returns the caller's own orders. */
     @GetMapping("/me")
     public ResponseEntity<ApiResponse<List<OrderResponse>>> getMyOrders(
             @AuthenticationPrincipal AppUserDetails principal) {
-        List<OrderResponse> orders = orderService.getOrdersByUser(principal.getId()).stream()
-                .map(OrderResponse::from)
-                .toList();
-        return ResponseEntity.ok(ApiResponse.success(orders));
+        return ResponseEntity.ok(ApiResponse.success(
+                orderResponses.of(orderService.getOrdersByUser(principal.getId()))));
     }
 
     @GetMapping("/user/{userId}")
     @PreAuthorize("hasRole('ADMIN') or #userId == principal.id")
     public ResponseEntity<ApiResponse<List<OrderResponse>>> getOrdersByUser(@PathVariable int userId) {
-        List<OrderResponse> orders = orderService.getOrdersByUser(userId).stream()
-                .map(OrderResponse::from)
-                .toList();
-        return ResponseEntity.ok(ApiResponse.success(orders));
+        return ResponseEntity.ok(ApiResponse.success(orderResponses.of(orderService.getOrdersByUser(userId))));
     }
 
     @PatchMapping("/{id}/status")
@@ -103,7 +93,7 @@ public class OrderApiController {
             @PathVariable int id,
             @RequestParam Order.OrderStatus status) {
         Order order = orderService.updateOrderStatus(id, status);
-        return ResponseEntity.ok(ApiResponse.success("Order status updated", OrderResponse.from(order)));
+        return ResponseEntity.ok(ApiResponse.success("Order status updated", orderResponses.of(order)));
     }
 
     @PostMapping("/{id}/cancel")
@@ -111,6 +101,6 @@ public class OrderApiController {
             @AuthenticationPrincipal AppUserDetails principal,
             @PathVariable int id) {
         Order order = orderService.cancelOrder(id, principal.getId(), principal.isAdmin());
-        return ResponseEntity.ok(ApiResponse.success("Order cancelled successfully", OrderResponse.from(order)));
+        return ResponseEntity.ok(ApiResponse.success("Order cancelled successfully", orderResponses.of(order)));
     }
 }

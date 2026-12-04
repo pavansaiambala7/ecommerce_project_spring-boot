@@ -1,59 +1,63 @@
 package com.shopkart.order.service;
 
-import com.shopkart.user.service.AddressService;
-import com.shopkart.product.service.productService;
-import com.shopkart.user.service.userService;
-
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.shopkart.order.dao.cartDao;
-import com.shopkart.order.dao.cartProductDao;
 import com.shopkart.common.exception.BusinessRuleException;
 import com.shopkart.common.exception.ResourceNotFoundException;
+import com.shopkart.order.client.ProductCatalog;
+import com.shopkart.order.client.ProductCatalog.ProductSummary;
+import com.shopkart.order.client.UserDirectory;
+import com.shopkart.order.dao.cartDao;
+import com.shopkart.order.dao.cartProductDao;
+import com.shopkart.order.dto.CartResponse;
 import com.shopkart.order.model.Cart;
 import com.shopkart.order.model.CartProduct;
 import com.shopkart.order.model.Order;
 import com.shopkart.order.model.OrderItem;
-import com.shopkart.product.model.Product;
 import com.shopkart.order.model.ShippingAddress;
-import com.shopkart.user.model.User;
 
 /**
  * Shopping cart operations.
  *
  * <p>Every method takes the owning user id, which callers must resolve from the
  * authenticated principal. There is no way to address another customer's cart.
+ *
+ * <p>A cart line holds only a product id and a quantity. Name, price, photo and
+ * stock belong to Product and are read through {@link ProductCatalog} each time
+ * they are needed, so the cart always shows today's price.
  */
 @Service
 public class cartService {
 
     private final cartDao cartDao;
     private final cartProductDao cartProductDao;
-    private final productService productService;
-    private final userService userService;
+    private final ProductCatalog productCatalog;
+    private final UserDirectory userDirectory;
     private final OrderService orderService;
-    private final AddressService addressService;
 
-    public cartService(cartDao cartDao, cartProductDao cartProductDao, productService productService,
-            userService userService, OrderService orderService, AddressService addressService) {
+    public cartService(cartDao cartDao, cartProductDao cartProductDao, ProductCatalog productCatalog,
+            UserDirectory userDirectory, OrderService orderService) {
         this.cartDao = cartDao;
         this.cartProductDao = cartProductDao;
-        this.productService = productService;
-        this.userService = userService;
+        this.productCatalog = productCatalog;
+        this.userDirectory = userDirectory;
         this.orderService = orderService;
-        this.addressService = addressService;
     }
 
     @Transactional
     public Cart getOrCreateCart(int userId) {
         return cartDao.findByCustomerId(userId).orElseGet(() -> {
-            User user = userService.requireUserById(userId);
-            return cartDao.save(new Cart(user));
+            if (userDirectory.findUsers(List.of(userId)).isEmpty()) {
+                throw ResourceNotFoundException.of("User", userId);
+            }
+            return cartDao.save(new Cart(userId));
         });
     }
 
@@ -70,11 +74,18 @@ public class cartService {
                 .orElseGet(ArrayList::new);
     }
 
-    @Transactional(readOnly = true)
-    public BigDecimal getTotal(int userId) {
-        return getItems(userId).stream()
-                .map(CartProduct::getLineTotal)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    /**
+     * The caller's cart as the storefront shows it, creating an empty one on
+     * first use. Prices, names, photos and stock are read live from Product.
+     */
+    @Transactional
+    public CartResponse view(int userId) {
+        Cart cart = getOrCreateCart(userId);
+        List<Integer> productIds = cart.getItems().stream().map(CartProduct::getProductId).toList();
+        Map<Integer, ProductSummary> products = productIds.isEmpty() ? Map.of()
+                : productCatalog.findProducts(productIds).stream()
+                        .collect(Collectors.toMap(ProductSummary::id, Function.identity()));
+        return CartResponse.from(cart, products);
     }
 
     /**
@@ -86,18 +97,17 @@ public class cartService {
             throw new BusinessRuleException("Quantity must be at least 1.");
         }
         Cart cart = getOrCreateCart(userId);
-        Product product = productService.requireProduct(productId);
+        ProductSummary product = requireProduct(productId);
 
         CartProduct existing = cartProductDao.findByCartIdAndProductId(cart.getId(), productId).orElse(null);
         int newQuantity = existing == null ? quantity : existing.getQuantity() + quantity;
-
         assertStock(product, newQuantity);
 
         if (existing != null) {
             existing.setQuantity(newQuantity);
             return cartProductDao.save(existing);
         }
-        return cartProductDao.save(new CartProduct(cart, product, quantity));
+        return cartProductDao.save(new CartProduct(cart, productId, quantity));
     }
 
     @Transactional
@@ -108,8 +118,7 @@ public class cartService {
         Cart cart = getCart(userId);
         CartProduct item = cartProductDao.findByCartIdAndProductId(cart.getId(), productId)
                 .orElseThrow(() -> new ResourceNotFoundException("Product " + productId + " is not in the cart."));
-
-        assertStock(item.getProduct(), quantity);
+        assertStock(requireProduct(productId), quantity);
         item.setQuantity(quantity);
         return cartProductDao.save(item);
     }
@@ -129,10 +138,9 @@ public class cartService {
     public void removeItem(int userId, int productId) {
         Cart cart = getCart(userId);
         CartProduct item = cart.getItems().stream()
-                .filter(line -> line.getProduct().getId() == productId)
+                .filter(line -> line.getProductId() == productId)
                 .findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("Product " + productId + " is not in the cart."));
-
         cart.getItems().remove(item);
         cartDao.save(cart);
     }
@@ -149,41 +157,44 @@ public class cartService {
     /**
      * Converts the cart into an order and empties it.
      *
-     * <p>Stock validation and decrement happen inside {@code OrderService} under a
-     * row lock, so the check here is only to fail fast with a clearer message.
+     * <p>Stock validation and decrement happen when {@code OrderService} reserves
+     * the stock, so nothing here checks it first.
      *
      * <p>The address must belong to the caller. It is resolved before anything
      * else so a bad address id fails without touching stock.
      */
     @Transactional
     public Order checkout(int userId, int addressId) {
-        ShippingAddress shipping = addressService.requireOwned(userId, addressId).toShippingAddress();
+        ShippingAddress shipping = userDirectory.requireAddress(userId, addressId).toShippingAddress();
         Cart cart = getCart(userId);
         List<CartProduct> cartItems = cart.getItems();
-
         if (cartItems.isEmpty()) {
             throw new BusinessRuleException("Cannot check out an empty cart.");
         }
 
         List<OrderItem> orderItems = new ArrayList<>();
         for (CartProduct cartItem : cartItems) {
-            OrderItem orderItem = new OrderItem();
-            orderItem.setProduct(cartItem.getProduct());
-            orderItem.setQuantity(cartItem.getQuantity());
-            orderItems.add(orderItem);
+            orderItems.add(new OrderItem(cartItem.getProductId(), cartItem.getQuantity()));
         }
 
         Order order = orderService.createOrder(userId, orderItems, shipping);
+
         // Emptied through the cart, not by deleting the rows: see removeItem.
         cart.getItems().clear();
         cartDao.save(cart);
         return order;
     }
 
-    private void assertStock(Product product, int requested) {
-        if (product.getQuantity() < requested) {
-            throw new BusinessRuleException("Only " + product.getQuantity() + " of "
-                    + product.getName() + " available.");
+    private ProductSummary requireProduct(int productId) {
+        return productCatalog.findProducts(List.of(productId)).stream()
+                .findFirst()
+                .orElseThrow(() -> ResourceNotFoundException.of("Product", productId));
+    }
+
+    private void assertStock(ProductSummary product, int requested) {
+        if (product.quantity() < requested) {
+            throw new BusinessRuleException("Only " + product.quantity() + " of "
+                    + product.name() + " available.");
         }
     }
 }

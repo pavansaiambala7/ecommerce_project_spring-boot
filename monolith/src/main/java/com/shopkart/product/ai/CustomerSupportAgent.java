@@ -19,8 +19,8 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.shopkart.product.dto.CatalogueQuery;
 import com.shopkart.product.dto.ProductResponse;
-import com.shopkart.order.model.Order;
-import com.shopkart.order.service.OrderService;
+import com.shopkart.product.client.OrderLookup;
+import com.shopkart.product.client.OrderLookup.OrderView;
 
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
@@ -97,7 +97,7 @@ public class CustomerSupportAgent {
 
     private final ChatLanguageModel chatModel;
     private final CatalogueSearchService catalogueSearchService;
-    private final OrderService orderService;
+    private final OrderLookup orderLookup;
 
     /**
      * Bounded per-session memory. This was an unbounded {@code ConcurrentHashMap}
@@ -108,12 +108,12 @@ public class CustomerSupportAgent {
 
     public CustomerSupportAgent(ChatLanguageModel chatModel,
                                 CatalogueSearchService catalogueSearchService,
-                                OrderService orderService,
+                                OrderLookup orderLookup,
                                 @Value("${app.chat.max-sessions:10000}") long maxSessions,
                                 @Value("${app.chat.session-ttl-minutes:60}") long sessionTtlMinutes) {
         this.chatModel = chatModel;
         this.catalogueSearchService = catalogueSearchService;
-        this.orderService = orderService;
+        this.orderLookup = orderLookup;
         this.sessionMemories = Caffeine.newBuilder()
                 .maximumSize(maxSessions)
                 .expireAfterAccess(Duration.ofMinutes(sessionTtlMinutes))
@@ -227,16 +227,15 @@ public class CustomerSupportAgent {
         try {
             String orderId = extractOrderId(userMessage);
             if (orderId != null) {
-                Order order = orderService.getOrderById(Integer.parseInt(orderId));
+                OrderView order = orderLookup.findOrder(Integer.parseInt(orderId)).orElse(null);
                 // Ownership check: the order number comes from whatever the user
                 // typed, so without this anyone could read any order's status and
                 // total just by naming its id in a chat message.
-                if (order != null && order.getCustomer() != null
-                        && order.getCustomer().getId() == requestingUserId) {
-                    context.append("\nOrder #").append(order.getId())
-                            .append(": Status=").append(order.getStatus())
-                            .append(", Total=Rs ").append(order.getTotalAmount())
-                            .append(", Items=").append(order.getItems().size());
+                if (order != null && order.customerId() == requestingUserId) {
+                    context.append("\nOrder #").append(order.id())
+                            .append(": Status=").append(order.status())
+                            .append(", Total=Rs ").append(order.totalAmount())
+                            .append(", Items=").append(order.itemCount());
                 } else if (order != null) {
                     log.warn("User {} asked about order {} they do not own", requestingUserId, orderId);
                 }
