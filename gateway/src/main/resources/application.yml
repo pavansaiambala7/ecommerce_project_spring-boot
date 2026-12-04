@@ -1,0 +1,51 @@
+server:
+  port: 8080
+
+# Where each service lives. Every route is declared per owning service from the
+# start, so extracting a service is a change to one of these URIs and nothing
+# else. Until a service is extracted its URI points at the monolith.
+services:
+  user:
+    uri: ${USER_SERVICE_URI:${MONOLITH_URI:http://localhost:8090}}
+  product:
+    uri: ${PRODUCT_SERVICE_URI:${MONOLITH_URI:http://localhost:8090}}
+  order:
+    uri: ${ORDER_SERVICE_URI:${MONOLITH_URI:http://localhost:8090}}
+  payment:
+    uri: ${PAYMENT_SERVICE_URI:${MONOLITH_URI:http://localhost:8090}}
+
+spring:
+  application:
+    name: gateway
+  cloud:
+    gateway:
+      routes:
+        - id: user
+          uri: ${services.user.uri}
+          predicates:
+            - Path=/api/auth/**,/api/users/**,/api/addresses/**,/api/geo/**
+        - id: product
+          uri: ${services.product.uri}
+          predicates:
+            - Path=/api/products/**,/api/categories/**,/api/storefront/**,/api/search/**,/api/chat/**,/api/admin/catalogue/**
+        - id: order
+          uri: ${services.order.uri}
+          predicates:
+            - Path=/api/cart/**,/api/orders/**
+        - id: payment
+          uri: ${services.payment.uri}
+          predicates:
+            - Path=/api/payments/**
+        # There is deliberately no route for /internal/**. Service-to-service
+        # endpoints are reachable only on the private network, so a request for
+        # one through the gateway falls through to a 404.
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true

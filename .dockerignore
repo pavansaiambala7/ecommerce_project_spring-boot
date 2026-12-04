@@ -1,4 +1,6 @@
-frontend/node_modules/
-src/main/resources/static/
-target/
-.git/
+reference-monolith
+**/target
+frontend/node_modules
+frontend/dist
+.git
+*.md

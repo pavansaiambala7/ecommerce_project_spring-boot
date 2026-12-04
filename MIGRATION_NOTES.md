@@ -1,0 +1,207 @@
+# Migration notes
+
+Written before any code, from a full read of the monolith at commit `fd89ed4`
+(`reference-monolith/`). The schema facts below were not reconstructed by reading
+the migrations: all sixteen were applied to an empty `pgvector/pgvector:pg16`
+database with the Flyway CLI and the result was dumped with `pg_dump`. That dump
+is the authority for every `schema.sql` and `data.sql`.
+
+## 1. Where every class goes
+
+Paths are relative to `com.jtspringproject.JtSpringProject`.
+
+### User service
+| Package | Classes |
+|---|---|
+| `controller.api` | `AuthApiController`, `UserApiController`, `AddressApiController`, `GeoApiController` |
+| `security` | `AuthService`, `JwtService` (HS256 → RS256), `JwtProperties`, `AppUserDetails`, `AppUserDetailsService`, `JwtAuthenticationFilter` (replaced by the resource-server filter) |
+| `services` | `userService`, `AddressService` |
+| `geo` | `GeoService` |
+| `models` | `User`, `Address`, `RefreshToken` |
+| `dao` | `userDao`, `AddressDao`, `RefreshTokenDao` |
+| `configuration` | `PasswordEncoderConfig` |
+| `dto.request` | `LoginRequest`, `RegisterRequest`, `RefreshRequest`, `UserUpdateRequest`, `AddressRequest` |
+| `dto.response` | `TokenResponse`, `UserResponse`, `AddressResponse` |
+
+### Product service
+| Package | Classes |
+|---|---|
+| `controller.api` | `ProductApiController`, `CategoryApiController`, `SearchApiController`, `StorefrontApiController`, `AdminCatalogueApiController`, `ChatApiController` |
+| `services` | `productService`, `categoryService` |
+| `catalogue` | `CatalogueImportService`, `StorefrontService`, `SuggestionService` |
+| `ai.service` | `CatalogueSearchService`, `EmbeddingService`, `EmbeddingJobService`, `CustomerSupportAgent` |
+| `ai.config` | `GeminiConfig`, `FallbackChatModel` |
+| `models` | `Product`, `Category` |
+| `dao` | `productDao`, `categoryDao` |
+| `dto` | `ChatRequest`, `ChatResponse` |
+| `dto.request` | `CatalogueQuery`, `CategoryRequest`, `ProductRequest` |
+| `dto.response` | `ProductResponse`, `CategoryResponse`, `CategoryTreeResponse`, `FacetResponse`, `StorefrontHomeResponse`, `SuggestionResponse` |
+
+### Order service
+| Package | Classes |
+|---|---|
+| `controller.api` | `CartApiController`, `OrderApiController` |
+| `services` | `cartService`, `OrderService` |
+| `idempotency` | `IdempotencyService` |
+| `models` | `Cart`, `CartProduct`, `CartProductId`, `Order`, `OrderItem`, `ShippingAddress` |
+| `dao` | `cartDao`, `cartProductDao`, `OrderDao` |
+| `dto.request` | `CartItemRequest`, `CartQuantityRequest`, `CheckoutRequest`, `OrderRequest` |
+| `dto.response` | `CartResponse`, `OrderResponse`, `OrderItemResponse`, and its **own copy** of `AddressResponse` (see 5.9) |
+
+### Payment service
+| Package | Classes |
+|---|---|
+| `controller.api` | `PaymentApiController`, `RazorpayApiController` |
+| `services` | `PaymentService` |
+| `payment` | `RazorpayGateway`, `RazorpayPaymentService`, `RazorpayProperties`, `RazorpayWebhookService` |
+| `models` | `Payment` |
+| `dao` | `PaymentDao` |
+| `dto.request` | `PaymentRequest`, `RazorpayConfirmRequest` |
+| `dto.response` | `PaymentResponse` |
+
+### common
+`dto.ApiResponse`; `exception.BusinessRuleException`, `ResourceNotFoundException`,
+`ServiceUnavailableException`, `GlobalApiExceptionHandler`; `observability.RequestCorrelationFilter`,
+`ObservabilityConfig`, `ServiceTimingAspect`; `security.ApiErrorWriter`,
+`RestAuthenticationEntryPoint`, `RestAccessDeniedHandler`; and the new outbox relay.
+
+### Gateway (replaces, then deleted from the services)
+`ratelimit.RateLimitConfig`, `RateLimitFilter`, `RateLimitProperties`, `RateLimitService`,
+`exception.RateLimitExceededException` (and its handler method in `GlobalApiExceptionHandler`),
+`configuration.CorsConfig`, `CorsProperties`.
+
+### Deleted
+`controller.SpaForwardController` (nginx serves client routes), `configuration.SecurityConfiguration`
+(split into one chain per service), `JtSpringProjectApplication` (one application class per service).
+
+## 2. Where every table goes
+
+| Table / view | Service | Notes |
+|---|---|---|
+| `customer` | User | |
+| `refresh_tokens` | User | FK to `customer` kept, `ON DELETE CASCADE` |
+| `address` | User | FK to `customer` kept; partial unique index `uq_address_one_default_per_customer` |
+| `product` | Product | `search_vector` and `discount_percent` are `GENERATED ALWAYS … STORED` |
+| `category` | Product | self-referencing `parent_id` FK kept |
+| `search_term` | Product | materialized view; see 5.6 |
+| `stock_reservation` | Product | **new** |
+| `cart`, `cart_product` | Order | |
+| `orders`, `order_items` | Order | `order_items → orders` FK kept, `ON DELETE CASCADE` |
+| `idempotent_request` | Order | |
+| `outbox` | Order, Payment | **new**, one per database |
+| `payments`, `razorpay_webhook_event` | Payment | |
+| `rate_limit_bucket` | — | dropped; rate limiting moves to the gateway on Redis |
+| `product_embeddings` | — | already dropped by V9; nothing to move |
+
+Final seed state from the dump: 2 users (`admin` id 1, `lisa` id 2), 34 categories, 96 products,
+294 rows in `search_term`, every other table empty.
+
+## 3. Cross-service relationships found
+
+### JPA relationships
+| Entity | Mapping today | Becomes |
+|---|---|---|
+| `Cart.customer` | `@OneToOne User` | `int customerId`, unique |
+| `CartProduct.product` | `@ManyToOne Product`, `@MapsId("productId")` | the `productId` already inside `CartProductId`; the association is removed |
+| `Order.customer` | `@ManyToOne User` | `int customerId` |
+| `OrderItem.product` | `@ManyToOne Product` | `int productId` + snapshot `product_name`, `image_url` |
+| `Payment.order` | `@OneToOne Order` | `int orderId` (unique) + `int customerId` |
+| `Product.customer` | `@ManyToOne User`, `@JsonIgnore` | **dropped**: nothing reads it, and the dump shows it NULL on all 96 seed products |
+
+### Database foreign keys that cross services (all dropped)
+`cart.customer_id → customer`, `cart_product.product_id → product`,
+`idempotent_request.customer_id → customer`, `order_items.product_id → product`,
+`orders.customer_id → customer`, `payments.order_id → orders`, `product.customer_id → customer`.
+Each already has a covering index except `order_items.product_id`, which gets
+`idx_order_items_product`.
+
+### Code dependencies (from the import graph)
+| Caller | Reaches into | Replaced by |
+|---|---|---|
+| `cartService` | `productService`, `userService`, `AddressService` | `/internal/products`, `/internal/users/{id}/addresses/{id}` |
+| `OrderService.createOrder` | `productDao.findWithLockById` (row lock) | `POST /internal/reservations` |
+| `OrderService.restoreStock` | `productDao` | release-stock outbox row |
+| `OrderApiController` | `Product`, `AddressService` | as for `cartService` |
+| `PaymentService`, `RazorpayPaymentService` | `OrderDao`, `Order` | `GET /internal/orders/{id}` + outbox |
+| `CustomerSupportAgent` | `OrderService.getOrderById` | `GET /internal/orders/{id}` with the caller's token |
+| every controller | `AppUserDetails` | principal built from the JWT |
+
+## 4. Response shapes that depend on another service
+
+- `OrderResponse.customerUsername` is read through the `Order → User` join. Order resolves it
+  from User's `GET /internal/users?ids=`, batched per response list.
+- `OrderItemResponse.productName` today reads the **current** product name. After the split it
+  reads the `product_name` snapshot, i.e. the name at the time of ordering. A renamed product
+  therefore no longer renames old orders. This follows from the spec's snapshot columns and is
+  arguably more correct, but it is a change.
+- `CartResponse.Item` needs live name, image, price and stock: `GET /internal/products?ids=`.
+- `PaymentResponse.orderId` reads `payment.order.id`; it becomes the `order_id` column.
+
+## 5. Where the code disagrees with the prompt, and what I did
+
+1. **Two order-creation paths, not one.** Besides `POST /api/cart/checkout`, `POST /api/orders`
+   creates an order straight from a list of items (address optional) and also decrements stock.
+   The prompt describes the `RESERVING` flow only for checkout. Both paths will use it, because
+   Order no longer has product rows to lock.
+
+2. **`payment-succeeded` is not a parity port.** The monolith's `RazorpayPaymentService.settle()`
+   sets `PAID` directly. Section 6 says the internal endpoint moves the order *through
+   `canTransitionTo`* and answers 409. I follow section 6, because Part B bug 1 is built on that
+   409. Consequence during Part A: a payment for an already-cancelled order leaves the order
+   `CANCELLED` (and keeps the money until bug 1 is fixed), where the monolith re-activated it.
+
+3. **`payment-refunded` must bypass `canTransitionTo`.** `PaymentService.refundPayment` sets
+   `REFUNDED` directly and deliberately covers `SHIPPED` and `DELIVERED` orders, which
+   `canTransitionTo` forbids. Routing the refund through the state machine would turn every
+   post-dispatch refund into a 409, so the handler keeps the monolith's direct move.
+
+4. **`/internal/orders/{id}` cannot require only `SCOPE_internal`.** Section 5.6 requires that scope
+   on every `/internal/**` endpoint, but 5.7 has the chat call this one with the *user's* token,
+   which has no such scope. This endpoint accepts either: a service token sees any order; a user
+   token sees only that user's orders, which is the ownership check 5.7 asks for. The agent keeps
+   its own check as well. The response also gains `itemCount`, because the agent's context
+   includes `Items=<n>` and the listed fields omit it.
+
+5. **Rate limits: the monolith has eight tiers, the prompt lists five.** It says "same limits as
+   the monolith" and then omits `suggest` 240/min, `geo` 20/min and `webhook` 600/min, which would
+   otherwise fall to 100/min — throttling typeahead, loosening the paid geo lookup fivefold, and
+   risking 429s on Razorpay's retry bursts. I port all eight. The `auth` tier's legacy JSP paths
+   (`/userloginvalidate`, `/admin/loginvalidate`, `/newuserregister`) are dropped; nothing serves
+   them.
+
+6. **`search_term` needs an initial refresh.** The view is created `WITH NO DATA`, and
+   `SuggestionService` refreshes it with `REFRESH … CONCURRENTLY` — which fails on a
+   never-populated view — after a 15-minute initial delay. A migration did the first refresh.
+   `schema.sql` creates the view `WITH DATA` so it is always populated, and `data.sql` refreshes
+   it concurrently after seeding.
+
+7. **Tokens are trusted until expiry.** The monolith's filter re-loads the user from the database
+   on every request, so a deleted or demoted account loses access immediately. Verify-only
+   resource servers trust the token until it expires (15 minutes). This is inherent in section 5.3.
+
+8. **`RESERVING` must not be requestable.** `PATCH /api/orders/{id}/status` binds the enum straight
+   from a query parameter, so `canTransitionTo(x, RESERVING)` is false for every `x`.
+
+9. **`AddressResponse` is needed by two services.** User returns it for the address book; Order
+   embeds it as `OrderResponse.shippingAddress`. Each keeps its own copy rather than sharing a
+   domain class through `common`.
+
+10. **Same-status updates must stay no-ops.** `payment-succeeded` is keyed by payment id; a repeat
+    for an order that is already `PAID` returns success rather than 409, matching the monolith's
+    idempotent `settle()`.
+
+11. **Frontend needs no changes at all.** The Vite dev proxy already targets `http://localhost:8080`,
+    which is where the gateway listens, and every request uses a relative `/api` path. The nginx
+    image builds with `vite build --outDir dist`, so `vite.config.js` is untouched.
+
+## 6. Smaller facts the port relies on
+
+- JWT claims are `sub` (user id), `username` and a single `role` (`ROLE_ADMIN` or `ROLE_NORMAL`).
+  Authorities are derived, not copied: admin → `ROLE_ADMIN` + `ROLE_USER`, anyone else →
+  `ROLE_USER`. Resource servers must apply the same mapping.
+- `@PreAuthorize` rules use `principal.id`, so the token-built principal must expose `getId()`.
+- Seed passwords are BCrypt `$2b$10$`.
+- Caffeine stays in `StorefrontService` and `GeoService` (local caches) and leaves the chat and the
+  rate limiter.
+- The categories' `parent_id` points at rows with *higher* ids (V14 added the parents later), so
+  `data.sql` inserts top-level categories first.
