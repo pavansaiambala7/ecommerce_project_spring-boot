@@ -23,7 +23,7 @@ import java.util.Optional;
 import org.springframework.web.bind.annotation.RequestHeader;
 
 import com.shopkart.order.model.Order;
-import com.shopkart.user.security.AppUserDetails;
+import com.shopkart.common.security.CurrentUser;
 import com.shopkart.common.idempotency.IdempotencyService;
 import com.shopkart.order.service.cartService;
 
@@ -50,14 +50,14 @@ public class CartApiController {
 
     @GetMapping
     public ResponseEntity<ApiResponse<CartResponse>> getCart(
-            @AuthenticationPrincipal AppUserDetails principal) {
+            @AuthenticationPrincipal CurrentUser principal) {
         return ResponseEntity.ok(ApiResponse.success(
                 cartService.view(principal.getId())));
     }
 
     @PostMapping("/items")
     public ResponseEntity<ApiResponse<CartResponse>> addItem(
-            @AuthenticationPrincipal AppUserDetails principal,
+            @AuthenticationPrincipal CurrentUser principal,
             @Valid @RequestBody CartItemRequest request) {
         cartService.addItem(principal.getId(), request.getProductId(), request.getQuantity());
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success("Item added to cart",
@@ -66,7 +66,7 @@ public class CartApiController {
 
     @PutMapping("/items/{productId}")
     public ResponseEntity<ApiResponse<CartResponse>> updateItem(
-            @AuthenticationPrincipal AppUserDetails principal,
+            @AuthenticationPrincipal CurrentUser principal,
             @PathVariable int productId,
             @Valid @RequestBody CartQuantityRequest request) {
         cartService.updateQuantity(principal.getId(), productId, request.getQuantity());
@@ -76,7 +76,7 @@ public class CartApiController {
 
     @DeleteMapping("/items/{productId}")
     public ResponseEntity<ApiResponse<CartResponse>> removeItem(
-            @AuthenticationPrincipal AppUserDetails principal,
+            @AuthenticationPrincipal CurrentUser principal,
             @PathVariable int productId) {
         cartService.removeItem(principal.getId(), productId);
         return ResponseEntity.ok(ApiResponse.success("Item removed",
@@ -85,7 +85,7 @@ public class CartApiController {
 
     @DeleteMapping
     public ResponseEntity<ApiResponse<Void>> clearCart(
-            @AuthenticationPrincipal AppUserDetails principal) {
+            @AuthenticationPrincipal CurrentUser principal) {
         cartService.clear(principal.getId());
         return ResponseEntity.ok(ApiResponse.success("Cart cleared", null));
     }
@@ -101,7 +101,7 @@ public class CartApiController {
      */
     @PostMapping("/checkout")
     public ResponseEntity<ApiResponse<OrderResponse>> checkout(
-            @AuthenticationPrincipal AppUserDetails principal,
+            @AuthenticationPrincipal CurrentUser principal,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody CheckoutRequest request) {
 

@@ -25,7 +25,9 @@ import com.shopkart.support.WithMockAppUser;
  * read the user table, change any password, and mutate the catalogue.
  *
  * <p>Runs the real filter chain - no {@code addFilters = false} - because the
- * behaviour under test lives in the filters.
+ * behaviour under test lives in the filters. The user, address and sign-in
+ * paths moved to User with their controllers, and their rows of this matrix to
+ * User's UserServiceIntegrationTest.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -41,26 +43,6 @@ class ApiAuthorizationTest extends PostgresTestBase {
 	// ---------------------------------------------------------------------
 	// Anonymous callers
 	// ---------------------------------------------------------------------
-
-	@Test
-	void anonymous_cannotListUsers() throws Exception {
-		mockMvc.perform(get("/api/users"))
-				.andExpect(status().isUnauthorized());
-	}
-
-	@Test
-	void anonymous_cannotReadAUser() throws Exception {
-		mockMvc.perform(get("/api/users/1"))
-				.andExpect(status().isUnauthorized());
-	}
-
-	@Test
-	void anonymous_cannotChangeAPassword() throws Exception {
-		mockMvc.perform(put("/api/users/1")
-				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"username\":\"admin\",\"email\":\"a@b.com\",\"password\":\"newpassword123\"}"))
-				.andExpect(status().isUnauthorized());
-	}
 
 	@Test
 	void anonymous_cannotCreateProducts() throws Exception {
@@ -118,18 +100,6 @@ class ApiAuthorizationTest extends PostgresTestBase {
 				.andExpect(status().isUnauthorized());
 	}
 
-	@Test
-	void anonymous_cannotReadAddresses() throws Exception {
-		mockMvc.perform(get("/api/addresses"))
-				.andExpect(status().isUnauthorized());
-	}
-
-	@Test
-	void anonymous_cannotUseTheGeocoder() throws Exception {
-		mockMvc.perform(get("/api/geo/pincode/560001"))
-				.andExpect(status().isUnauthorized());
-	}
-
 	/**
 	 * The landing page, department menu and typeahead are public, and run real
 	 * SQL here - the suggestion view and department tree from V14 included.
@@ -155,13 +125,22 @@ class ApiAuthorizationTest extends PostgresTestBase {
 				.andExpect(jsonPath("$.success").value(true));
 	}
 
+	/**
+	 * The storefront keeps sending whatever token it holds. On a public path an
+	 * expired or broken one is ignored, as the monolith's filter ignored it,
+	 * rather than turning browsing into a 401.
+	 */
 	@Test
-	void anonymous_mayReachLogin() throws Exception {
-		mockMvc.perform(post("/api/auth/login")
-				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"username\":\"nobody\",\"password\":\"wrongpassword\"}"))
+	void anInvalidTokenIsIgnoredOnPublicPaths() throws Exception {
+		mockMvc.perform(get("/api/products").header("Authorization", "Bearer not-a-token"))
+				.andExpect(status().isOk());
+	}
+
+	@Test
+	void anInvalidTokenIsRefusedElsewhere() throws Exception {
+		mockMvc.perform(get("/api/cart").header("Authorization", "Bearer not-a-token"))
 				.andExpect(status().isUnauthorized())
-				.andExpect(jsonPath("$.message").value("Invalid credentials."));
+				.andExpect(jsonPath("$.success").value(false));
 	}
 
 	// ---------------------------------------------------------------------
@@ -184,13 +163,6 @@ class ApiAuthorizationTest extends PostgresTestBase {
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"addressId\":999999}"))
 				.andExpect(status().isNotFound());
-	}
-
-	@Test
-	@WithMockAppUser(id = 2)
-	void user_cannotListUsers() throws Exception {
-		mockMvc.perform(get("/api/users"))
-				.andExpect(status().isForbidden());
 	}
 
 	@Test
@@ -223,51 +195,10 @@ class ApiAuthorizationTest extends PostgresTestBase {
 				.andExpect(status().isForbidden());
 	}
 
-	/** Regression: reading another account's profile was unrestricted. */
-	@Test
-	@WithMockAppUser(id = 2)
-	void user_cannotReadAnotherUsersProfile() throws Exception {
-		mockMvc.perform(get("/api/users/1"))
-				.andExpect(status().isForbidden());
-	}
-
-	@Test
-	@WithMockAppUser(id = 2)
-	void user_cannotEditAnotherUsersProfile() throws Exception {
-		mockMvc.perform(put("/api/users/1")
-				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"username\":\"admin\",\"email\":\"a@b.com\",\"password\":\"newpassword123\"}"))
-				.andExpect(status().isForbidden());
-	}
-
 	@Test
 	@WithMockAppUser(id = 2)
 	void user_cannotListAnotherUsersOrders() throws Exception {
 		mockMvc.perform(get("/api/orders/user/1"))
 				.andExpect(status().isForbidden());
-	}
-
-	// ---------------------------------------------------------------------
-	// Administrators
-	// ---------------------------------------------------------------------
-
-	@Test
-	@WithMockAppUser(id = 1, admin = true)
-	void admin_mayListUsers() throws Exception {
-		mockMvc.perform(get("/api/users"))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.success").value(true));
-	}
-
-	/**
-	 * The user directory must never carry password hashes, whoever is asking.
-	 */
-	@Test
-	@WithMockAppUser(id = 1, admin = true)
-	void admin_userListCarriesNoPasswordHashes() throws Exception {
-		mockMvc.perform(get("/api/users"))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[0].username").exists())
-				.andExpect(jsonPath("$.data[*].password").doesNotExist());
 	}
 }

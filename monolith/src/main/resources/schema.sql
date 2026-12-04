@@ -13,47 +13,9 @@
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
-CREATE TABLE IF NOT EXISTS customer (
-    id       serial PRIMARY KEY,
-    address  varchar(255),
-    email    varchar(255),
-    password varchar(255) NOT NULL,
-    role     varchar(255) NOT NULL,
-    username varchar(255) NOT NULL CONSTRAINT customer_username_key UNIQUE
-);
-CREATE INDEX IF NOT EXISTS idx_customer_username_lower ON customer (lower(username));
-
-CREATE TABLE IF NOT EXISTS refresh_tokens (
-    id         serial PRIMARY KEY,
-    token_hash varchar(64) NOT NULL CONSTRAINT refresh_tokens_token_hash_key UNIQUE,
-    user_id    integer NOT NULL REFERENCES customer (id) ON DELETE CASCADE,
-    expires_at timestamptz NOT NULL,
-    revoked    boolean NOT NULL DEFAULT false,
-    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS idx_refresh_token_user ON refresh_tokens (user_id);
-CREATE INDEX IF NOT EXISTS idx_refresh_token_expiry ON refresh_tokens (expires_at);
-
-CREATE TABLE IF NOT EXISTS address (
-    address_id  serial PRIMARY KEY,
-    customer_id integer NOT NULL REFERENCES customer (id) ON DELETE CASCADE,
-    full_name   varchar(100) NOT NULL,
-    phone       varchar(15) NOT NULL,
-    line1       varchar(200) NOT NULL,
-    line2       varchar(200),
-    landmark    varchar(120),
-    city        varchar(100) NOT NULL,
-    state       varchar(100) NOT NULL,
-    pincode     varchar(6) NOT NULL,
-    latitude    numeric(9, 6),
-    longitude   numeric(9, 6),
-    is_default  boolean NOT NULL DEFAULT false,
-    created_at  timestamp NOT NULL DEFAULT now(),
-    CONSTRAINT chk_address_phone CHECK (phone ~ '^[6-9][0-9]{9}$'),
-    CONSTRAINT chk_address_pincode CHECK (pincode ~ '^[1-9][0-9]{5}$')
-);
-CREATE INDEX IF NOT EXISTS idx_address_customer ON address (customer_id);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_address_one_default_per_customer ON address (customer_id) WHERE is_default;
+-- customer, refresh_tokens and address moved to User's database (user_db).
+-- They are not created here any more, and not dropped either: an existing
+-- database keeps them until scripts/migrate-data.sh has copied them across.
 
 CREATE TABLE IF NOT EXISTS category (
     category_id serial PRIMARY KEY,
@@ -198,14 +160,6 @@ CREATE TABLE IF NOT EXISTS razorpay_webhook_event (
     error        text
 );
 CREATE INDEX IF NOT EXISTS idx_webhook_received ON razorpay_webhook_event (received_at);
-
--- Bucket4j's PostgreSQL backend. Goes away when rate limiting moves to the gateway.
-CREATE TABLE IF NOT EXISTS rate_limit_bucket (
-    id         bigint PRIMARY KEY,
-    state      bytea,
-    updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE INDEX IF NOT EXISTS idx_rate_limit_updated ON rate_limit_bucket (updated_at);
 
 -- Search-box suggestions. Created WITH DATA, not WITH NO DATA as the migrations
 -- left it: SuggestionService refreshes it CONCURRENTLY, which fails on a view

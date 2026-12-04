@@ -223,3 +223,47 @@ Each already has a covering index except `order_items.product_id`, which gets
     derived query, `findByCartIdAndProductId`, likewise reached the product id through the
     removed association and is now written out. Native SQL was scanned for the same thing and is
     clean: no module's SQL names another module's table.
+
+## 8. Found while extracting User (phase 2)
+
+15. **User keeps loading the account per request; the others cannot.** Note 7 above is narrower
+    than it looked: User owns the accounts, so its own token converter still loads the user by id,
+    and a deleted account's token stops working there at once, as before. The other services take
+    the token's word for its remaining fifteen minutes.
+
+16. **`GET /api/users/me` is admin-only, and stays so.** The monolith's rule
+    `GET /api/users/*` → `ADMIN` also matches `/me`, so the "own profile" endpoint has only ever
+    answered administrators. The storefront never calls it. Carried over unchanged; it is a parity
+    port, not a fix.
+
+17. **Rate-limit keys: the prompt says user id or IP, the monolith used IP only.** The monolith's
+    limiter ran before authentication and keyed every bucket on the client address. The gateway
+    checks the token first, so I follow the prompt: a valid token buckets by user id, anything else
+    by address (X-Forwarded-For only when trusted, as before). Every tier keeps its limit; only who
+    shares a bucket changes - a signed-in shopper is no longer throttled by others behind the same
+    NAT, and no longer escapes a limit by changing networks.
+
+18. **Routes sharing a tier must share a bucket.** Spring Cloud Gateway's Redis limiter keys
+    buckets by the resolved key alone, and the general `api` tier now spans four routes. The key
+    resolver prefixes the tier from route metadata, so a caller has one 100/min budget across all
+    services, as in the monolith, rather than 100/min per service.
+
+19. **429s and limit headers are rewritten to the monolith's shape.** The gateway's limiter
+    answers an empty 429 and reports tokens. A response filter writes the envelope with the
+    monolith's message, `Retry-After`, and `X-RateLimit-Limit`/`-Remaining` in requests.
+
+20. **CORS moved to the gateway.** With the gateway the only thing a browser talks to, the
+    monolith's `CorsConfig` is replaced by the same policy at the gateway (same origins variable,
+    methods, allowed and exposed headers). `X-Request-Id` is added to the exposed headers.
+
+21. **`JWT_SECRET` is replaced by `JWT_PRIVATE_KEY`.** RS256 needs a key pair; User refuses to
+    start without one, as the monolith refused without a secret. Local compose may opt into a
+    throwaway key with `JWT_EPHEMERAL_KEY=true` (every restart then signs everyone out); production
+    compose will not set it. Existing HS256 tokens stop verifying at cut-over, so shoppers sign in
+    again once - access tokens lasted fifteen minutes anyway, but refresh tokens survive, since
+    they are opaque and copied with the `refresh_tokens` table.
+
+22. **The monolith's database keeps the user tables.** `schema.sql` no longer creates `customer`,
+    `refresh_tokens` or `address`, and does not drop them either: an existing database keeps them
+    until `scripts/migrate-data.sh` (phase 6) has copied them into `user_db`. `rate_limit_bucket`
+    is likewise no longer created.

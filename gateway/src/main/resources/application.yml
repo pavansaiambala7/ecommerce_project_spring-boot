@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: ${SERVER_PORT:8080}
 
 # Where each service lives. Every route is declared per owning service from the
 # start, so extracting a service is a change to one of these URIs and nothing
@@ -14,28 +14,198 @@ services:
   payment:
     uri: ${PAYMENT_SERVICE_URI:${MONOLITH_URI:http://localhost:8090}}
 
+app:
+  jwt:
+    # User publishes the public half of its signing key here.
+    jwk-set-uri: ${JWT_JWK_SET_URI:${USER_SERVICE_URI:http://localhost:8081}/.well-known/jwks.json}
+    issuer: jtspringproject
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:8080}
+  ratelimit:
+    # Only when a trusted proxy overwrites X-Forwarded-For. nginx does.
+    trust-forwarded-for: ${RATELIMIT_TRUST_XFF:false}
+
 spring:
   application:
     name: gateway
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 500ms
   cloud:
     gateway:
+      httpclient:
+        # A service that does not accept the connection within two seconds is
+        # treated as down: the shopper gets a 503 instead of a hanging page.
+        connect-timeout: 2000
+      # Rate limits, ported from the monolith's eight tiers. Each route names its
+      # tier in metadata; the key resolver buckets per tier and caller, so routes
+      # sharing a tier share one budget as they did in the monolith.
+      #
+      # The limiter refills whole tokens per second, so "N per period" is a
+      # bucket of (period in seconds x replenish) tokens with each request
+      # costing burst / N of them:
+      #   tier     limit      replenish  burst  requested
+      #   chat     10/min         1        60       6
+      #   reindex   2/hour        1      3600    1800
+      #   search   30/min         1        60       2
+      #   suggest 240/min         4       240       1
+      #   geo      20/min         1        60       3
+      #   auth      5/min         1        60      12
+      #   webhook 600/min        10       600       1
+      #   api     100/min         5       300       3
+      # Order matters: the first matching route wins, as the first matching
+      # tier did, so the narrow tiers come before the general ones.
       routes:
+        # ------------------------------------------------------------- User
+        - id: user-auth
+          uri: ${services.user.uri}
+          order: 1
+          predicates:
+            - Path=/api/auth/login,/api/auth/register,/api/auth/refresh
+          metadata:
+            tier: auth
+          filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@clientKeyResolver}"
+                redis-rate-limiter.replenishRate: 1
+                redis-rate-limiter.burstCapacity: 60
+                redis-rate-limiter.requestedTokens: 12
+        - id: user-geo
+          uri: ${services.user.uri}
+          order: 1
+          predicates:
+            - Path=/api/geo/**
+          metadata:
+            tier: geo
+          filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@clientKeyResolver}"
+                redis-rate-limiter.replenishRate: 1
+                redis-rate-limiter.burstCapacity: 60
+                redis-rate-limiter.requestedTokens: 3
         - id: user
           uri: ${services.user.uri}
+          order: 2
           predicates:
-            - Path=/api/auth/**,/api/users/**,/api/addresses/**,/api/geo/**
+            - Path=/api/auth/**,/api/users/**,/api/addresses/**
+          metadata:
+            tier: api
+          filters:
+            - &api-limit
+              name: RequestRateLimiter
+              args:
+                key-resolver: "#{@clientKeyResolver}"
+                redis-rate-limiter.replenishRate: 5
+                redis-rate-limiter.burstCapacity: 300
+                redis-rate-limiter.requestedTokens: 3
+
+        # ---------------------------------------------------------- Product
+        - id: product-chat
+          uri: ${services.product.uri}
+          order: 1
+          predicates:
+            - Path=/api/chat/**
+          metadata:
+            tier: chat
+          filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@clientKeyResolver}"
+                redis-rate-limiter.replenishRate: 1
+                redis-rate-limiter.burstCapacity: 60
+                redis-rate-limiter.requestedTokens: 6
+        - id: product-reindex
+          uri: ${services.product.uri}
+          order: 1
+          predicates:
+            - Path=/api/search/reindex
+          metadata:
+            tier: reindex
+          filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@clientKeyResolver}"
+                redis-rate-limiter.replenishRate: 1
+                redis-rate-limiter.burstCapacity: 3600
+                redis-rate-limiter.requestedTokens: 1800
+        - id: product-search
+          uri: ${services.product.uri}
+          order: 2
+          predicates:
+            - Path=/api/search,/api/search/**
+          metadata:
+            tier: search
+          filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@clientKeyResolver}"
+                redis-rate-limiter.replenishRate: 1
+                redis-rate-limiter.burstCapacity: 60
+                redis-rate-limiter.requestedTokens: 2
+        - id: product-suggest
+          uri: ${services.product.uri}
+          order: 1
+          predicates:
+            - Path=/api/products/suggest
+          metadata:
+            tier: suggest
+          filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@clientKeyResolver}"
+                redis-rate-limiter.replenishRate: 4
+                redis-rate-limiter.burstCapacity: 240
+                redis-rate-limiter.requestedTokens: 1
         - id: product
           uri: ${services.product.uri}
+          order: 2
           predicates:
-            - Path=/api/products/**,/api/categories/**,/api/storefront/**,/api/search/**,/api/chat/**,/api/admin/catalogue/**
+            - Path=/api/products/**,/api/categories/**,/api/storefront/**,/api/admin/catalogue/**
+          metadata:
+            tier: api
+          filters:
+            - *api-limit
+
+        # ------------------------------------------------------------ Order
         - id: order
           uri: ${services.order.uri}
+          order: 2
           predicates:
             - Path=/api/cart/**,/api/orders/**
+          metadata:
+            tier: api
+          filters:
+            - *api-limit
+
+        # ---------------------------------------------------------- Payment
+        - id: payment-webhook
+          uri: ${services.payment.uri}
+          order: 1
+          predicates:
+            - Path=/api/payments/razorpay/webhook
+          metadata:
+            tier: webhook
+          filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@clientKeyResolver}"
+                redis-rate-limiter.replenishRate: 10
+                redis-rate-limiter.burstCapacity: 600
+                redis-rate-limiter.requestedTokens: 1
         - id: payment
           uri: ${services.payment.uri}
+          order: 2
           predicates:
             - Path=/api/payments/**
+          metadata:
+            tier: api
+          filters:
+            - *api-limit
+
         # There is deliberately no route for /internal/**. Service-to-service
         # endpoints are reachable only on the private network, so a request for
         # one through the gateway falls through to a 404.
@@ -49,3 +219,12 @@ management:
     health:
       probes:
         enabled: true
+  # Redis being down must not mark the gateway unready: the limiter fails open,
+  # and refusing all traffic over it would be the larger outage.
+  health:
+    redis:
+      enabled: false
+
+logging:
+  level:
+    com.shopkart: INFO

@@ -19,6 +19,7 @@
 
 	<modules>
 		<module>common</module>
+		<module>user-service</module>
 		<module>monolith</module>
 		<module>gateway</module>
 	</modules>
@@ -29,8 +30,6 @@
 		     used by the gateway only; no service depends on Spring Cloud. -->
 		<spring-cloud.version>2023.0.3</spring-cloud.version>
 		<langchain4j.version>0.35.0</langchain4j.version>
-		<bucket4j.version>8.19.0</bucket4j.version>
-		<jjwt.version>0.12.6</jjwt.version>
 		<!-- Overrides Boot 3.2.5's managed 1.19.7, whose docker-java client cannot
 		     negotiate with Docker 29: every container-backed test dies in static
 		     initialisation with "Could not find a valid Docker environment". -->

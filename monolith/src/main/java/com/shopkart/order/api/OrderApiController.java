@@ -23,7 +23,7 @@ import com.shopkart.order.model.Order;
 import com.shopkart.order.model.OrderItem;
 import com.shopkart.order.model.ShippingAddress;
 import com.shopkart.order.service.OrderService;
-import com.shopkart.user.security.AppUserDetails;
+import com.shopkart.common.security.CurrentUser;
 
 import jakarta.validation.Valid;
 
@@ -51,7 +51,7 @@ public class OrderApiController {
      */
     @PostMapping
     public ResponseEntity<ApiResponse<OrderResponse>> createOrder(
-            @AuthenticationPrincipal AppUserDetails principal,
+            @AuthenticationPrincipal CurrentUser principal,
             @Valid @RequestBody OrderRequest request) {
         List<OrderItem> items = request.getItems().stream()
                 .map(line -> new OrderItem(line.getProductId(), line.getQuantity()))
@@ -67,7 +67,7 @@ public class OrderApiController {
 
     @GetMapping("/{id}")
     public ResponseEntity<ApiResponse<OrderResponse>> getOrderById(
-            @AuthenticationPrincipal AppUserDetails principal,
+            @AuthenticationPrincipal CurrentUser principal,
             @PathVariable int id) {
         Order order = orderService.getOrderForCaller(id, principal.getId(), principal.isAdmin());
         return ResponseEntity.ok(ApiResponse.success(orderResponses.of(order)));
@@ -76,7 +76,7 @@ public class OrderApiController {
     /** Returns the caller's own orders. */
     @GetMapping("/me")
     public ResponseEntity<ApiResponse<List<OrderResponse>>> getMyOrders(
-            @AuthenticationPrincipal AppUserDetails principal) {
+            @AuthenticationPrincipal CurrentUser principal) {
         return ResponseEntity.ok(ApiResponse.success(
                 orderResponses.of(orderService.getOrdersByUser(principal.getId()))));
     }
@@ -98,7 +98,7 @@ public class OrderApiController {
 
     @PostMapping("/{id}/cancel")
     public ResponseEntity<ApiResponse<OrderResponse>> cancelOrder(
-            @AuthenticationPrincipal AppUserDetails principal,
+            @AuthenticationPrincipal CurrentUser principal,
             @PathVariable int id) {
         Order order = orderService.cancelOrder(id, principal.getId(), principal.isAdmin());
         return ResponseEntity.ok(ApiResponse.success("Order cancelled successfully", orderResponses.of(order)));

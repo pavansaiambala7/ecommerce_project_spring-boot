@@ -1,6 +1,7 @@
--- Seed data in its final state after migrations V1-V16: two demo accounts, the
--- department tree and the 96 hand-written products with their rupee prices and
--- photographs. Runs on every start, so every insert tolerates an existing row.
+-- Seed data in its final state after migrations V1-V16: the department tree and
+-- the 96 hand-written products with their rupee prices and photographs. The two
+-- demo accounts moved to User. Runs on every start, so every insert tolerates an
+-- existing row.
 
 -- Top-level departments first: V14 added the parents after their children, so
 -- the parents hold the higher ids and id order would break the parent_id FK.
@@ -40,8 +41,6 @@ INSERT INTO category (category_id, name, parent_id, sort_order, featured) VALUES
 INSERT INTO category (category_id, name, parent_id, sort_order, featured) VALUES (9, 'Pantry Staples', 34, 9, false) ON CONFLICT DO NOTHING;
 
 -- BCrypt hashes. The admin account is a known weakness, fixed in Part B.
-INSERT INTO customer (id, address, email, password, role, username) VALUES (1, '123, Albany Street', 'admin@nyan.cat', '$2b$10$aqmPdKKyM0IzUcRqvDjh6O24Uqz7tGhTzAOpklwHfWyMm/SQkRdpu', 'ROLE_ADMIN', 'admin') ON CONFLICT DO NOTHING;
-INSERT INTO customer (id, address, email, password, role, username) VALUES (2, '765, 5th Avenue', 'lisa@gmail.com', '$2b$10$pFwHGuBODZ9Ve3nvwHLMveYA/GUXzTzxKzkNk0fxhkNFFUlErMxCi', 'ROLE_NORMAL', 'lisa') ON CONFLICT DO NOTHING;
 
 INSERT INTO product (product_id, description, image, name, price, quantity, weight, category_id, customer_id, embedding, brand, rating, rating_count, external_id, mrp) VALUES (6, 'Premium Alphonso mangoes, the king of fruits, in season.', 'https://placehold.co/500x500/e53935/ffffff?text=Alphonso+Mangoes', 'Alphonso Mangoes (1kg)', 650.00, 60, 1000, 1, NULL, NULL, NULL, NULL, 0, NULL, NULL) ON CONFLICT DO NOTHING;
 INSERT INTO product (product_id, description, image, name, price, quantity, weight, category_id, customer_id, embedding, brand, rating, rating_count, external_id, mrp) VALUES (9, 'Nagpur oranges, juicy and rich in vitamin C.', 'https://placehold.co/500x500/e53935/ffffff?text=Oranges', 'Sweet Oranges (1kg)', 90.00, 130, 1000, 1, NULL, NULL, NULL, NULL, 0, NULL, NULL) ON CONFLICT DO NOTHING;
@@ -143,7 +142,6 @@ INSERT INTO product (product_id, description, image, name, price, quantity, weig
 -- Explicit ids above leave the sequences behind; move each to the highest id in
 -- use so the next generated id does not collide. GREATEST keeps an empty table
 -- valid, and setval never moves a sequence backwards past live data.
-SELECT setval('customer_id_seq', GREATEST((SELECT max(id) FROM customer), 1));
 SELECT setval('category_category_id_seq', GREATEST((SELECT max(category_id) FROM category), 1));
 SELECT setval('product_product_id_seq', GREATEST((SELECT max(product_id) FROM product), 1));
 

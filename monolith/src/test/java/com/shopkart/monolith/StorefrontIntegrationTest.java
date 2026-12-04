@@ -23,17 +23,14 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
 import com.shopkart.product.ai.CatalogueSearchService;
-import com.shopkart.user.dto.AddressRequest;
 import com.shopkart.product.dto.CatalogueQuery;
 import com.shopkart.product.dto.CategoryTreeResponse;
 import com.shopkart.product.dto.ProductResponse;
 import com.shopkart.product.dto.StorefrontHomeResponse;
 import com.shopkart.product.dto.SuggestionResponse;
 import com.shopkart.common.exception.BusinessRuleException;
-import com.shopkart.common.exception.ResourceNotFoundException;
-import com.shopkart.user.model.Address;
+import com.shopkart.order.client.UserDirectory.DeliveryAddress;
 import com.shopkart.order.model.Order;
-import com.shopkart.user.service.AddressService;
 import com.shopkart.order.service.cartService;
 import com.shopkart.support.PostgresTestBase;
 
@@ -53,18 +50,18 @@ class StorefrontIntegrationTest extends PostgresTestBase {
 	private final SuggestionService suggestionService;
 	private final CatalogueSearchService searchService;
 	private final StorefrontService storefrontService;
-	private final AddressService addressService;
+	private final StubUserDirectory users;
 	private final cartService cartService;
 	private final JdbcTemplate jdbc;
 
 	StorefrontIntegrationTest(CatalogueImportService importService, SuggestionService suggestionService,
 			CatalogueSearchService searchService, StorefrontService storefrontService,
-			AddressService addressService, cartService cartService, JdbcTemplate jdbc) {
+			StubUserDirectory users, cartService cartService, JdbcTemplate jdbc) {
 		this.importService = importService;
 		this.suggestionService = suggestionService;
 		this.searchService = searchService;
 		this.storefrontService = storefrontService;
-		this.addressService = addressService;
+		this.users = users;
 		this.cartService = cartService;
 		this.jdbc = jdbc;
 	}
@@ -75,7 +72,6 @@ class StorefrontIntegrationTest extends PostgresTestBase {
 		jdbc.update("DELETE FROM orders WHERE ship_pincode = '560034'");
 		jdbc.update("DELETE FROM cart_product WHERE product_id IN (SELECT product_id FROM product WHERE external_id LIKE 'it-%')");
 		jdbc.update("DELETE FROM product WHERE external_id LIKE 'it-%'");
-		jdbc.update("DELETE FROM address WHERE pincode = '560034'");
 		suggestionService.refresh();
 		storefrontService.evict();
 	}
@@ -230,51 +226,23 @@ class StorefrontIntegrationTest extends PostgresTestBase {
 		assertTrue(home.deals().stream().allMatch(p -> p.getDiscountPercent() >= 10 && p.isInStock()));
 	}
 
-	private static AddressRequest address(String name, boolean makeDefault) {
-		AddressRequest request = new AddressRequest();
-		request.setFullName(name);
-		request.setPhone("9876543210");
-		request.setLine1("42, 5th Cross");
-		request.setLine2("Koramangala");
-		request.setCity("Bengaluru");
-		request.setState("Karnataka");
-		request.setPincode("560034");
-		request.setMakeDefault(makeDefault);
-		return request;
-	}
-
-	@Test
-	void addresses_shouldKeepExactlyOneDefaultAndStayPrivate() {
-		int owner = jdbc.queryForObject("SELECT id FROM customer WHERE username = 'lisa'", Integer.class);
-		int other = jdbc.queryForObject("SELECT id FROM customer WHERE username = 'admin'", Integer.class);
-
-		Address home = addressService.create(owner, address("Home", false));
-		assertTrue(home.isDefaultAddress(), "a first address becomes the default");
-
-		Address office = addressService.create(owner, address("Office", true));
-		List<Address> book = addressService.list(owner);
-		assertEquals(List.of("Office"), book.stream().filter(Address::isDefaultAddress).map(Address::getFullName).toList());
-
-		addressService.delete(owner, office.getId());
-		assertTrue(addressService.list(owner).get(0).isDefaultAddress(), "deleting the default promotes another");
-
-		assertThrows(ResourceNotFoundException.class, () -> addressService.requireOwned(other, home.getId()));
+	private static DeliveryAddress address(String name, String line1) {
+		return new DeliveryAddress(name, "9876543210", line1, "Koramangala", null, "Bengaluru", "Karnataka",
+				"560034");
 	}
 
 	@Test
 	void checkout_shouldFreezeTheAddressOntoTheOrder() throws Exception {
 		importService.importCsv(csv(fashionRows()));
-		int owner = jdbc.queryForObject("SELECT id FROM customer WHERE username = 'lisa'", Integer.class);
+		int owner = StubUserDirectory.LISA;
 		int productId = jdbc.queryForObject("SELECT product_id FROM product WHERE external_id = 'it-3'", Integer.class);
 
-		Address home = addressService.create(owner, address("Asha Rao", false));
+		int home = users.addAddress(owner, address("Asha Rao", "42, 5th Cross"));
 		cartService.addItem(owner, productId, 1);
-		Order order = cartService.checkout(owner, home.getId());
+		Order order = cartService.checkout(owner, home);
 
 		// Editing the address book afterwards must not move the parcel.
-		AddressRequest moved = address("Asha Rao", false);
-		moved.setLine1("Somewhere else entirely");
-		addressService.update(owner, home.getId(), moved);
+		users.replaceAddress(home, address("Asha Rao", "Somewhere else entirely"));
 
 		String shippedTo = jdbc.queryForObject("SELECT ship_line1 FROM orders WHERE id = ?", String.class, order.getId());
 		assertEquals("42, 5th Cross", shippedTo);

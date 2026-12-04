@@ -26,17 +26,11 @@ class ModuleBoundaryTest {
 
 	private static final List<String> MODULES = List.of("user", "product", "order", "payment");
 
-	/**
-	 * The authenticated principal every controller receives. It lives with User,
-	 * which issues tokens, and stays shared until each service builds its own
-	 * principal from the token in phase 2.
-	 */
-	private static final String SHARED_PRINCIPAL = "com.shopkart.user.security.AppUserDetails";
+	// User left the monolith in phase 2 and has its rules no more; it stays in
+	// MODULES so that nothing here may reach back into it.
 
 	// ---------------------------------------------- the rule the plan specifies
 
-	@ArchTest
-	static final ArchRule userUsesNoOtherModelsOrDaos = noOtherModelsOrDaos("user");
 	@ArchTest
 	static final ArchRule productUsesNoOtherModelsOrDaos = noOtherModelsOrDaos("product");
 	@ArchTest
@@ -44,10 +38,8 @@ class ModuleBoundaryTest {
 	@ArchTest
 	static final ArchRule paymentUsesNoOtherModelsOrDaos = noOtherModelsOrDaos("payment");
 
-	// ------------------------- broader: nothing of another module, bar the principal
+	// ------------------------------------- broader: nothing of another module
 
-	@ArchTest
-	static final ArchRule userReachesOthersOnlyThroughClients = nothingOfOtherModules("user");
 	@ArchTest
 	static final ArchRule productReachesOthersOnlyThroughClients = nothingOfOtherModules("product");
 	@ArchTest
@@ -72,8 +64,7 @@ class ModuleBoundaryTest {
 						com.tngtech.archunit.base.DescribedPredicate.describe("belong to another module",
 								(com.tngtech.archunit.core.domain.JavaClass target) -> forbidden.stream()
 										.anyMatch(base -> target.getPackageName().equals(base)
-												|| target.getPackageName().startsWith(base + "."))
-										&& !target.getName().equals(SHARED_PRINCIPAL)))
+												|| target.getPackageName().startsWith(base + "."))))
 				.because("a module reaches another only through an interface in its own client "
 						+ "package, so that the call can become HTTP without the caller changing");
 	}

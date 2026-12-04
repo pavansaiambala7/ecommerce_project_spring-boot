@@ -106,3 +106,65 @@
 
 **Open questions**
 - None blocking.
+
+## 2026-12-04 — Phase 2: User extracted
+
+**Done**
+- `user-service` (port 8081, `user_db`): accounts, sign-in, refresh rotation, logout, addresses,
+  pincode lookup, moved with `git mv` so history follows the files.
+- Tokens are RS256. User alone holds the private key (`JWT_PRIVATE_KEY`, PKCS#8, at least 2048
+  bits, refused at startup otherwise) and publishes the public half at `/.well-known/jwks.json`;
+  the key id is the key's thumbprint. The issuer stays `jtspringproject`.
+- Service tokens: `POST /internal/auth/service-token` exchanges a client id and secret
+  (`SERVICE_CLIENTS`, compared in constant time) for a five-minute token with `scope=internal`.
+  A service token opens `/internal/**` and nothing else; a user token never opens `/internal/**`.
+- Internal API: `GET /internal/users?ids=` and `GET /internal/users/{userId}/addresses/{addressId}`
+  (404 for someone else's address, as before).
+- `common` gained the outbound side: a token provider that caches until thirty seconds before
+  expiry, RestClient-based `@HttpExchange` clients with two-second timeouts and `X-Request-Id`
+  propagation, and `RemoteCalls` - up to three retries with backoff on 5xx and timeouts only, a
+  circuit breaker per provider, and 404/409/403 from a provider turned back into the exceptions
+  the in-process call threw. Plus a shared resource-server setup that ignores the token on public
+  paths, as the monolith's filter did.
+- Monolith is now a resource server verifying against User's JWKS; controllers take a
+  `CurrentUser` built from the token. Order's `UserDirectory` is a REST client to User. The
+  monolith's rate limiter, CORS config, JJWT and Bucket4j are gone.
+- Gateway: user routes go to User; the token is checked before any service is called; all eight
+  rate-limit tiers run on Redis with the monolith's 429 body and `Retry-After`; `X-Request-Id`
+  assigned at the edge; an unreachable service is a 503 in the envelope; `/internal/**` is 404.
+- Compose: Redis and User added; nginx re-resolves the gateway (a recreated gateway otherwise left
+  nginx pointing at a dead address).
+
+**Tests moved or rewritten, and why** (none deleted or skipped)
+- `JwtServiceTest` moved to User and rewritten for RS256: the same cases (id as subject, tampered
+  token, foreign key, garbage, refusing to start without a key, too-short key, random refresh
+  tokens) plus service tokens, the published key set carrying no private parts, and escaped-newline
+  keys. `UserServiceTest` and `GeoServiceTest` moved unchanged.
+- `ApiAuthorizationTest`: the eleven rows for user, address, geo and sign-in paths moved to User's
+  `UserServiceIntegrationTest`, now with real tokens instead of a mocked principal. Two rows added
+  for invalid tokens on public and protected paths.
+- `StorefrontIntegrationTest.addresses_shouldKeepExactlyOneDefaultAndStayPrivate` moved to User's
+  `AddressServiceIntegrationTest`, assertions unchanged. The checkout snapshot test now edits the
+  address in a stub of User; the assertion (the order keeps the old line) is unchanged.
+- `CartIntegrationTest`, `OrderConcurrencyTest`: lisa's id came from the `customer` table, which
+  the monolith no longer has; it is now the seeded id, 2. `StubUserDirectory` stands in for User in
+  the monolith's integration tests; the real client is tested against WireMock
+  (`RestUserDirectoryTest`).
+- `RateLimitFilterTest` deleted with the monolith's limiter; its cases (limit per tier, 429 body,
+  Retry-After, tiers independent) are covered by `GatewayIntegrationTest` against real Redis.
+
+**Checks**
+- `mvn verify`: **298 tests, 0 failures** - common 21, user-service 55, monolith 211, gateway 11.
+- Through nginx → gateway → services: register, login, refresh rotation (the old refresh token
+  then answers 401), logout-all (every refresh token then 401), address create and list, checkout
+  reading the address from User over HTTP with a service token (stock 148 → 146, username
+  resolved), checkout to an address that is not yours → 404, sixth sign-in attempt in a minute →
+  429 with `Retry-After: 12` and the monolith's message, `/internal/users` → 404 at nginx and at the
+  gateway.
+- Search baseline for phase 3: the 50,000-row catalogue imported (38,636 rows; 11,364 name
+  departments the tree does not have, as in the monolith) and twenty fixed queries recorded with
+  `scripts/search-snapshot.sh`.
+
+**Open questions**
+- None blocking. MIGRATION_NOTES 15-22 record this phase's decisions, notably rate limits keyed
+  by user id when signed in (the prompt) rather than by address only (the monolith).

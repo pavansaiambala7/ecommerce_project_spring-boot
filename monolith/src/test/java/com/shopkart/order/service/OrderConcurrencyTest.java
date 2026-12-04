@@ -74,7 +74,7 @@ class OrderConcurrencyTest extends PostgresTestBase {
 
 	@BeforeEach
 	void setUp() {
-		customerId = jdbc.queryForObject("SELECT id FROM customer WHERE username = 'lisa'", Integer.class);
+		customerId = com.shopkart.monolith.StubUserDirectory.LISA;
 		productId = jdbc.queryForObject(
 				"SELECT product_id FROM product ORDER BY product_id LIMIT 1", Integer.class);
 		originalQuantity = jdbc.queryForObject(

@@ -22,7 +22,7 @@ import com.shopkart.payment.model.Payment;
 import com.shopkart.payment.razorpay.RazorpayGateway;
 import com.shopkart.payment.razorpay.RazorpayPaymentService;
 import com.shopkart.payment.razorpay.RazorpayWebhookService;
-import com.shopkart.user.security.AppUserDetails;
+import com.shopkart.common.security.CurrentUser;
 
 import jakarta.validation.Valid;
 
@@ -67,7 +67,7 @@ public class RazorpayApiController {
 	 */
 	@PostMapping("/orders/{orderId}")
 	public ResponseEntity<ApiResponse<RazorpayPaymentService.CheckoutSession>> startPayment(
-			@AuthenticationPrincipal AppUserDetails principal,
+			@AuthenticationPrincipal CurrentUser principal,
 			@PathVariable int orderId) {
 		return ResponseEntity.ok(ApiResponse.success("Payment session created",
 				paymentService.startPayment(orderId, principal.getId(), principal.isAdmin())));
@@ -76,7 +76,7 @@ public class RazorpayApiController {
 	/** Verifies the signature the browser returns after paying. */
 	@PostMapping("/confirm")
 	public ResponseEntity<ApiResponse<PaymentResponse>> confirm(
-			@AuthenticationPrincipal AppUserDetails principal,
+			@AuthenticationPrincipal CurrentUser principal,
 			@Valid @RequestBody RazorpayConfirmRequest request) {
 
 		Payment payment = paymentService.confirmPayment(

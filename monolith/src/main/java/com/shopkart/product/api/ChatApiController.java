@@ -15,7 +15,7 @@ import com.shopkart.product.ai.CustomerSupportAgent;
 import com.shopkart.common.api.ApiResponse;
 import com.shopkart.product.dto.ChatRequest;
 import com.shopkart.product.dto.ChatResponse;
-import com.shopkart.user.security.AppUserDetails;
+import com.shopkart.common.security.CurrentUser;
 
 import jakarta.validation.Valid;
 
@@ -38,7 +38,7 @@ public class ChatApiController {
      */
     @PostMapping
     public ResponseEntity<ApiResponse<ChatResponse>> chat(
-            @AuthenticationPrincipal AppUserDetails principal,
+            @AuthenticationPrincipal CurrentUser principal,
             @Valid @RequestBody ChatRequest request) {
 
         String sessionId = scopedSessionId(principal, request.getSessionId());
@@ -53,13 +53,13 @@ public class ChatApiController {
 
     @DeleteMapping("/history/{sessionId}")
     public ResponseEntity<ApiResponse<Void>> clearHistory(
-            @AuthenticationPrincipal AppUserDetails principal,
+            @AuthenticationPrincipal CurrentUser principal,
             @PathVariable String sessionId) {
         supportAgent.clearSession(scopedSessionId(principal, sessionId));
         return ResponseEntity.ok(ApiResponse.success("Chat history cleared", null));
     }
 
-    private String scopedSessionId(AppUserDetails principal, String clientSessionId) {
+    private String scopedSessionId(CurrentUser principal, String clientSessionId) {
         String suffix = (clientSessionId == null || clientSessionId.isBlank()) ? "default" : clientSessionId;
         return principal.getId() + ":" + suffix;
     }

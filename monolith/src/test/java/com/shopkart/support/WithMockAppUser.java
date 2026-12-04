@@ -8,12 +8,12 @@ import java.lang.annotation.Target;
 import org.springframework.security.test.context.support.WithSecurityContext;
 
 /**
- * Populates the security context with a real {@link
- * com.shopkart.user.security.AppUserDetails} principal.
+ * Populates the security context with the {@link
+ * com.shopkart.common.security.CurrentUser} principal a verified token produces.
  *
  * <p>{@code @WithMockUser} supplies Spring's own {@code User} type, which the
  * controllers cannot use: they declare {@code @AuthenticationPrincipal
- * AppUserDetails} so that the acting user id comes from the token rather than
+ * CurrentUser} so that the acting user id comes from the token rather than
  * from request input.
  */
 @Retention(RetentionPolicy.RUNTIME)

@@ -117,13 +117,6 @@ public class GlobalApiExceptionHandler {
 				.body(ApiResponse.error("The request conflicts with existing data."));
 	}
 
-	@ExceptionHandler(RateLimitExceededException.class)
-	public ResponseEntity<ApiResponse<Void>> handleRateLimit(RateLimitExceededException e) {
-		return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-				.header("Retry-After", String.valueOf(e.getRetryAfterSeconds()))
-				.body(ApiResponse.error(e.getMessage()));
-	}
-
 	/** An upstream dependency failed; the message tells the shopper what to do instead. */
 	@ExceptionHandler(ServiceUnavailableException.class)
 	public ResponseEntity<ApiResponse<Void>> handleServiceUnavailable(ServiceUnavailableException e) {

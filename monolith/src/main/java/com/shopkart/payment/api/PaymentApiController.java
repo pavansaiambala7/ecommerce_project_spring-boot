@@ -20,7 +20,7 @@ import com.shopkart.payment.dto.PaymentResponse;
 import com.shopkart.common.exception.ResourceNotFoundException;
 import com.shopkart.common.idempotency.IdempotencyService;
 import com.shopkart.payment.model.Payment;
-import com.shopkart.user.security.AppUserDetails;
+import com.shopkart.common.security.CurrentUser;
 import com.shopkart.payment.service.PaymentService;
 
 import jakarta.validation.Valid;
@@ -47,7 +47,7 @@ public class PaymentApiController {
      */
     @PostMapping
     public ResponseEntity<ApiResponse<PaymentResponse>> processPayment(
-            @AuthenticationPrincipal AppUserDetails principal,
+            @AuthenticationPrincipal CurrentUser principal,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody PaymentRequest request) {
 
@@ -62,7 +62,7 @@ public class PaymentApiController {
                 String.valueOf(request.getOrderId()), () -> pay(principal, request));
     }
 
-    private ResponseEntity<ApiResponse<PaymentResponse>> pay(AppUserDetails principal,
+    private ResponseEntity<ApiResponse<PaymentResponse>> pay(CurrentUser principal,
             PaymentRequest request) {
         Payment payment = paymentService.processPayment(request.getOrderId(), request.getMethod(),
                 principal.getId(), principal.isAdmin());
@@ -72,7 +72,7 @@ public class PaymentApiController {
 
     @GetMapping("/order/{orderId}")
     public ResponseEntity<ApiResponse<PaymentResponse>> getPaymentByOrder(
-            @AuthenticationPrincipal AppUserDetails principal,
+            @AuthenticationPrincipal CurrentUser principal,
             @PathVariable int orderId) {
         Payment payment = paymentService.getPaymentByOrder(orderId, principal.getId(), principal.isAdmin());
         if (payment == null) {

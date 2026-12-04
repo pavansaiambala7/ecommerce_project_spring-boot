@@ -1,6 +1,5 @@
 package com.shopkart.order.service;
 
-import com.shopkart.user.service.AddressService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -14,8 +13,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
-import com.shopkart.user.dto.AddressRequest;
-import com.shopkart.user.model.Address;
+import com.shopkart.monolith.StubUserDirectory;
+import com.shopkart.order.client.UserDirectory.DeliveryAddress;
 import com.shopkart.order.dto.CartResponse;
 import com.shopkart.support.PostgresTestBase;
 
@@ -33,12 +32,12 @@ import com.shopkart.support.PostgresTestBase;
 class CartIntegrationTest extends PostgresTestBase {
 
 	private final cartService cartService;
-	private final AddressService addressService;
+	private final StubUserDirectory users;
 	private final JdbcTemplate jdbc;
 
-	CartIntegrationTest(cartService cartService, AddressService addressService, JdbcTemplate jdbc) {
+	CartIntegrationTest(cartService cartService, StubUserDirectory users, JdbcTemplate jdbc) {
 		this.cartService = cartService;
-		this.addressService = addressService;
+		this.users = users;
 		this.jdbc = jdbc;
 	}
 
@@ -48,7 +47,7 @@ class CartIntegrationTest extends PostgresTestBase {
 
 	@BeforeEach
 	void setUp() {
-		customerId = jdbc.queryForObject("SELECT id FROM customer WHERE username = 'lisa'", Integer.class);
+		customerId = StubUserDirectory.LISA;
 		List<Integer> products = jdbc.queryForList(
 				"SELECT product_id FROM product WHERE quantity > 5 ORDER BY product_id LIMIT 2", Integer.class);
 		firstProductId = products.get(0);
@@ -61,7 +60,6 @@ class CartIntegrationTest extends PostgresTestBase {
 		cartService.clear(customerId);
 		jdbc.update("DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE ship_pincode = '560091')");
 		jdbc.update("DELETE FROM orders WHERE ship_pincode = '560091'");
-		jdbc.update("DELETE FROM address WHERE pincode = '560091'");
 	}
 
 	private List<Integer> productIdsInCart() {
@@ -112,17 +110,11 @@ class CartIntegrationTest extends PostgresTestBase {
 
 	@Test
 	void checkout_shouldEmptyTheCart() {
-		AddressRequest request = new AddressRequest();
-		request.setFullName("Asha Rao");
-		request.setPhone("9876543210");
-		request.setLine1("8, Church Street");
-		request.setCity("Bengaluru");
-		request.setState("Karnataka");
-		request.setPincode("560091");
-		Address address = addressService.create(customerId, request);
+		int addressId = users.addAddress(customerId, new DeliveryAddress("Asha Rao", "9876543210",
+				"8, Church Street", null, null, "Bengaluru", "Karnataka", "560091"));
 
 		cartService.addItem(customerId, firstProductId, 1);
-		cartService.checkout(customerId, address.getId());
+		cartService.checkout(customerId, addressId);
 
 		assertTrue(productIdsInCart().isEmpty(), "an ordered cart is emptied");
 	}

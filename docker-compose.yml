@@ -11,6 +11,11 @@ x-db-passwords: &db-passwords
   ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:-order_dev}
   PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:-payment_dev}
 
+# Each service's id and secret for obtaining a service token from User. User
+# is told the whole list; each caller only its own entry.
+x-client-secrets:
+  monolith: &monolith-secret ${MONOLITH_CLIENT_SECRET:-dev-monolith-secret-change-me}
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -30,27 +35,62 @@ services:
       timeout: 5s
       retries: 20
 
+  # Rate-limit buckets for the gateway. Nothing in it needs to survive a
+  # restart badly enough to persist it.
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb",
+              "--maxmemory-policy", "volatile-ttl"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  user-service:
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: user-service } }
+    environment:
+      SERVER_PORT: "8081"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/user_db
+      SPRING_DATASOURCE_USERNAME: user_svc
+      SPRING_DATASOURCE_PASSWORD: ${USER_DB_PASSWORD:-user_dev}
+      # Set JWT_PRIVATE_KEY to keep sign-ins across restarts. Without it, User
+      # signs with a throwaway key and every restart signs everyone out.
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
+      JWT_EPHEMERAL_KEY: ${JWT_EPHEMERAL_KEY:-true}
+      SERVICE_CLIENTS: monolith:${MONOLITH_CLIENT_SECRET:-dev-monolith-secret-change-me}
+    depends_on:
+      postgres: { condition: service_healthy }
+
   monolith:
     build: { context: ., dockerfile: Dockerfile, args: { MODULE: monolith } }
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ecommjava
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      JWT_SECRET: ${JWT_SECRET:-local-development-secret-at-least-32-bytes-long}
+      USER_SERVICE_URI: http://user-service:8081
+      SERVICE_CLIENT_ID: monolith
+      SERVICE_CLIENT_SECRET: *monolith-secret
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      # Every request now arrives through nginx and the gateway, so without this
-      # the monolith's per-client rate limits would see one client: the gateway.
-      RATELIMIT_TRUST_XFF: "true"
     depends_on:
       postgres: { condition: service_healthy }
+      user-service: { condition: service_healthy }
 
   gateway:
     build: { context: ., dockerfile: Dockerfile, args: { MODULE: gateway } }
     environment:
+      USER_SERVICE_URI: http://user-service:8081
       MONOLITH_URI: http://monolith:8080
+      REDIS_HOST: redis
+      # nginx overwrites X-Forwarded-For with the real client address, so the
+      # gateway can key anonymous rate limits on it.
+      RATELIMIT_TRUST_XFF: "true"
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8080}
     # Published for the Vite dev server, whose proxy targets localhost:8080.
     ports: ["8080:8080"]
     depends_on:
+      redis: { condition: service_healthy }
+      user-service: { condition: service_healthy }
       monolith: { condition: service_healthy }
 
   nginx:
