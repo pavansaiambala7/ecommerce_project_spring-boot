@@ -358,3 +358,54 @@
 
 **Part A summary**: 328 tests, 0 failures; e2e green on the dev stack, the production compose
 file and a fresh clone.
+
+## 2026-12-06 — Part B: six bugs fixed, and the final state
+
+Each bug: a failing test first (run, seen to fail), then the fix, then green; one commit each.
+
+1. `fix(payment)` - a payment Order refuses (order cancelled while paying) is refunded through
+   Razorpay and marked REFUNDED with the reason; a cash payment is marked FAILED.
+   Tests: `RefusedPaymentRefundTest`; Order's side in `InternalOrderApiTest` (stays CANCELLED,
+   no stock taken).
+2. `fix(order)` - CREATED orders unpaid for 30 minutes (`app.orders.unpaid-expiry`) are cancelled
+   and their stock returned; `FAILED -> PAID` is no longer legal. A failed Razorpay attempt
+   never moved the order in this code, so nothing needed removing there.
+   Tests: `CartIntegrationTest` (expiry, window), `OrderServiceTest`, `OrderStatusTransitionTest`
+   (`FAILED, PAID` moved from the legal to the illegal list - an intended behaviour change).
+3. `fix(payment)` - admin refunds of Razorpay payments go through the gateway first; a gateway
+   failure changes nothing; cash refunds are recorded as manual. Tests: `PaymentServiceTest`.
+4. `fix(payment)` - `refund.processed` writes the `payment-refunded` outbox message, once.
+   Tests: `RefundWebhookTest`.
+5. `fix(payment,order)` - COD payments start PENDING; `cod-confirmed` lets the order ship unpaid
+   and keeps it from expiring; DELIVERED sends `cod-collected`, which marks the payment SUCCESS.
+   Tests: `CashOnDeliveryTest` (whole lifecycle, never PAID), `PaymentServiceTest`, and
+   `e2e.sh`'s delivery leg.
+6. `fix(user)` - no admin row in `data.sql`; `AdminSeeder` creates or re-passwords the admin from
+   `SEED_ADMIN_PASSWORD`, or seeds none. Tests: `AdminSeederTest`, `UserServiceIntegrationTest`;
+   `UserServiceIntegrationTest` looks the admin up by name, since its id is no longer fixed at 1.
+
+**Final checks**
+- `mvn verify`: **350 tests, 0 failures** - common 21, user-service 61, product-service 98,
+  payment-service 43, order-service 116, gateway 11.
+- `scripts/e2e.sh` with `E2E_ADMIN_PASSWORD` against the compose stack: **16/16**, including a
+  COD order shipped unpaid, delivered, and its payment then SUCCESS through the outbox. The old
+  published admin password is refused (401) after the seeder re-passworded the copied admin.
+
+**What changed from the prompt, and why** (details in MIGRATION_NOTES)
+- Eight rate-limit tiers, not five: the monolith has eight (note 5).
+- `/internal/orders/{id}` accepts a shopper's token as well as a service token (note 4).
+- `RESERVING` counts as holding stock, so cancelling it releases (note 31); a refused
+  reservation deletes the order immediately, an outage leaves it for the sweeper rather than
+  retrying and deleting inline - the client already retried three times.
+- Outbox columns are `destination`, `status`, `finished_at` rather than `target_service`,
+  `sent_at`; 2-second backoff capped at 5 minutes, polled every second (note 29).
+- `migrate-data.sh` copies with column-matched `COPY`, not `pg_dump --data-only` (phase 6).
+- The issuer was renamed `shopkart` (note 35); the ArchUnit test was retired with the monolith
+  (note 33).
+- The repository is a separate git repository in `shopkart-microservices/` with no GitHub
+  remote: the monolith's own repository was left untouched, and no tag, branch push or PR was
+  made from here. The PR title and body are prepared for the owner.
+
+**Open**
+- Not yet run anywhere but this machine: the GitHub workflows and the AWS deploy.
+- A cancelled COD order leaves its PENDING payment open (README, "Known limitations").

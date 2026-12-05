@@ -127,10 +127,15 @@ the cut-over from the monolith: [deploy/README.md](deploy/README.md).
   is unavailable.
 - One instance runs everything: the services are separately deployable images, but they share
   one host and one PostgreSQL container.
-- Known bugs carried over unchanged from the monolith, to prove parity first: a payment captured
-  for an order cancelled meanwhile is not refunded; unpaid orders hold stock indefinitely; an
-  admin refund does not call Razorpay; the refund webhook updates only the payment; cash on
-  delivery counts as paid at checkout; the demo admin password is public.
+- A cancelled cash-on-delivery order leaves its payment `PENDING`: no money moved, but the
+  payment record is not closed.
+- Refunds of cash-on-delivery orders are recorded, not made: someone hands the cash back.
+- The outbox relay holds its database transaction while it posts a batch (at most twenty
+  messages, two seconds each); fine at this volume, worth revisiting under load.
+- The six bugs carried over from the monolith are fixed: a payment for an order cancelled
+  meanwhile is refunded; unpaid orders expire after 30 minutes and return their stock; an admin
+  refund goes through Razorpay; the refund webhook tells Order; cash on delivery is paid on
+  delivery; and the admin account exists only with a configured password.
 
 ## More
 
