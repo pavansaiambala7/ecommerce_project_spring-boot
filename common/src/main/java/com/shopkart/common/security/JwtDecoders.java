@@ -11,12 +11,11 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 
 /**
  * Verifiers for User's tokens. Every service checks the signature, the expiry
- * and that User issued the token; the issuer value is the monolith's, so tokens
- * issued before the split still name the same issuer.
+ * and that User issued the token.
  */
 public final class JwtDecoders {
 
-	public static final String DEFAULT_ISSUER = "jtspringproject";
+	public static final String DEFAULT_ISSUER = "shopkart";
 
 	private JwtDecoders() {
 	}

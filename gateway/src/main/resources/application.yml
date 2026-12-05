@@ -1,24 +1,23 @@
 server:
   port: ${SERVER_PORT:8080}
 
-# Where each service lives. Every route is declared per owning service from the
-# start, so extracting a service is a change to one of these URIs and nothing
-# else. Until a service is extracted its URI points at the monolith.
+# Where each service lives. Routes were declared per owning service from the
+# start, so each extraction was a change to one of these URIs and nothing else.
 services:
   user:
-    uri: ${USER_SERVICE_URI:${MONOLITH_URI:http://localhost:8090}}
+    uri: ${USER_SERVICE_URI:http://localhost:8081}
   product:
-    uri: ${PRODUCT_SERVICE_URI:${MONOLITH_URI:http://localhost:8090}}
+    uri: ${PRODUCT_SERVICE_URI:http://localhost:8082}
   order:
-    uri: ${ORDER_SERVICE_URI:${MONOLITH_URI:http://localhost:8090}}
+    uri: ${ORDER_SERVICE_URI:http://localhost:8083}
   payment:
-    uri: ${PAYMENT_SERVICE_URI:${MONOLITH_URI:http://localhost:8090}}
+    uri: ${PAYMENT_SERVICE_URI:http://localhost:8084}
 
 app:
   jwt:
     # User publishes the public half of its signing key here.
     jwk-set-uri: ${JWT_JWK_SET_URI:${USER_SERVICE_URI:http://localhost:8081}/.well-known/jwks.json}
-    issuer: jtspringproject
+    issuer: shopkart
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:8080}
   ratelimit:

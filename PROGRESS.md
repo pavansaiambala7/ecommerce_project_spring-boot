@@ -114,7 +114,8 @@
   pincode lookup, moved with `git mv` so history follows the files.
 - Tokens are RS256. User alone holds the private key (`JWT_PRIVATE_KEY`, PKCS#8, at least 2048
   bits, refused at startup otherwise) and publishes the public half at `/.well-known/jwks.json`;
-  the key id is the key's thumbprint. The issuer stays `jtspringproject`.
+  the key id is the key's thumbprint. (The issuer kept the monolith's value until phase 5, which
+  renamed it `shopkart`; see MIGRATION_NOTES 35.)
 - Service tokens: `POST /internal/auth/service-token` exchanges a client id and secret
   (`SERVICE_CLIENTS`, compared in constant time) for a five-minute token with `scope=internal`.
   A service token opens `/internal/**` and nothing else; a user token never opens `/internal/**`.
@@ -256,6 +257,50 @@
   product-service 98 and gateway 11 unchanged since phase 3.
 - End to end through the gateway: COD payment → order PAID via the outbox (delivered on the first
   attempt); admin refund → REFUNDED; unsigned webhook → 401; Razorpay config public.
+
+**Open questions**
+- None blocking.
+
+## 2026-12-06 — Phase 5: Order extracted, monolith removed
+
+**Done**
+- `order-service` (port 8083, `order_db`): carts, orders, the order lifecycle, idempotent
+  replays. The `monolith/` module is gone; what was left of it moved here with `git mv`, its
+  application class replaced by `OrderServiceApplication` in `com.shopkart.order`.
+- Checkout through `RESERVING` (MIGRATION_NOTES 31): the order commits as `RESERVING`, stock is
+  reserved with no transaction open, then a second transaction prices it and makes it `CREATED`.
+  A refusal deletes it again; an outage leaves it for the sweeper, which every minute cancels
+  orders `RESERVING` for over two minutes and releases their stock.
+- Stock goes back through Order's outbox (cancel, refund, admin status change, sweeper), so a
+  cancellation neither fails nor loses its units while Product is down.
+- The JWT issuer is `shopkart`; `git grep -i jtspringproject` returns nothing.
+- Gateway routes default to each service's port; compose runs the four services with no monolith.
+- `scripts/e2e.sh`: thirteen checks through the public entry point only.
+
+**Tests moved or rewritten, and why** (none deleted or skipped)
+- Order's tests moved with it. `ModuleBoundaryTest` (ArchUnit) is deleted: it guarded module
+  boundaries inside one process, and with each service in its own Maven module the compiler now
+  refuses what it caught (MIGRATION_NOTES 33).
+- `OrderServiceTest`, `CartServiceTest`, `OrderStatusTransitionTest` run the new stepwise
+  transactions immediately (`ImmediateTransactions`); the short-stock case now also asserts the
+  RESERVING order is deleted. New: saved as RESERVING before Product is asked; left RESERVING on
+  an outage; the sweeper cancels only orders still RESERVING; and, against PostgreSQL, a checkout
+  that cannot reach Product is swept up with its stock returned.
+- `RestProductCatalogTest`: release is now an outbox message, not a call.
+
+**Checks**
+- `mvn verify`: **328 tests, 0 failures** - common 21, user-service 55, product-service 98,
+  payment-service 34, order-service 109, gateway 11.
+- `scripts/e2e.sh` against the compose stack: **13/13** - public storefront, search, 401 on the
+  cart, 404 on `/internal`, sign-up, refresh rotation, address, live cart price, checkout
+  (stock 145 → 143), COD payment → PAID via the outbox, cancel → stock back via the outbox,
+  over-buying refused.
+- `git grep -n -i jtspringproject`: no matches.
+
+**Fixed along the way**
+- The priced order was loaded without its lines, so rendering the checkout response failed once
+  the transaction had closed. Found by the e2e script; the integration test now reads the lines
+  after checkout returns.
 
 **Open questions**
 - None blocking.

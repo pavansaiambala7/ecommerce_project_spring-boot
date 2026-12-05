@@ -8,7 +8,7 @@ is the authority for every `schema.sql` and `data.sql`.
 
 ## 1. Where every class goes
 
-Paths are relative to `com.jtspringproject.JtSpringProject`.
+Paths are relative to the monolith's root package (tag `monolith-final`).
 
 ### User service
 | Package | Classes |
@@ -72,7 +72,7 @@ Paths are relative to `com.jtspringproject.JtSpringProject`.
 
 ### Deleted
 `controller.SpaForwardController` (nginx serves client routes), `configuration.SecurityConfiguration`
-(split into one chain per service), `JtSpringProjectApplication` (one application class per service).
+(split into one chain per service), the monolith's application class (one application class per service).
 
 ## 2. Where every table goes
 
@@ -317,3 +317,33 @@ Each already has a covering index except `order_items.product_id`, which gets
 30. **`idempotent_request` is split by endpoint.** It held replay records for both Order and
     Payment; `migrate-data.sh` sends rows whose endpoint starts with `/api/payments` to
     `payment_db` and the rest to `order_db`.
+
+## 11. Found while extracting Order (phase 5)
+
+31. **Checkout commits in three steps around the call to Product.** The monolith held one
+    transaction across the stock check. Holding a database transaction (and its connection and
+    row locks) open across an HTTP call is what the `RESERVING` status avoids: the order is saved
+    as `RESERVING`, stock is reserved with no transaction open, then a second transaction prices
+    the lines and moves it to `CREATED`. A refusal (409/404) deletes the order again, so a
+    short-stock checkout still leaves nothing behind. An outage leaves it `RESERVING` and answers
+    503; the sweeper (every minute) cancels orders `RESERVING` for over two minutes and releases
+    their stock. `RESERVING` counts as holding stock for release purposes - releasing a
+    reservation that was never made is a no-op, and it also stops a late one taking anything.
+
+32. **Releases go through the outbox; reservations do not.** A reservation needs its answer
+    before the shopper can be told anything, so it is a direct, retryable call. A release needs
+    no answer and must not be lost, so cancellation, refund and the sweeper write it to Order's
+    outbox in their own transaction.
+
+33. **The monolith is gone; so is the ArchUnit test.** `ModuleBoundaryTest` guarded boundaries
+    inside one process. With each module in its own Maven module, another module's classes are
+    not on the classpath at all, so the compiler now enforces what the test did.
+
+34. **`checkout` is no longer one transaction.** The cart is read, the order created (in its own
+    steps) and the cart emptied in a final transaction. If that last step fails the order stands
+    and the cart still holds its lines; the shopper sees their order and can clear the cart. The
+    reverse - an emptied cart and no order - cannot happen.
+
+35. **The token issuer is renamed `shopkart`.** It kept the monolith's issuer value so that
+    old tokens would keep verifying, but the switch to RS256 in phase 2 already ended that, and
+    phase 5 requires the old package name to be gone. Nothing outside the services reads it.

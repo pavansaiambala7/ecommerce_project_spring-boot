@@ -106,7 +106,7 @@ class GatewayIntegrationTest {
 
 	private static String token(String subject, Instant expiry) throws Exception {
 		SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(KEY.getKeyID()).build(),
-				new JWTClaimsSet.Builder().subject(subject).issuer("jtspringproject")
+				new JWTClaimsSet.Builder().subject(subject).issuer("shopkart")
 						.claim("username", "lisa").claim("role", "ROLE_NORMAL")
 						.issueTime(new Date()).expirationTime(Date.from(expiry)).build());
 		jwt.sign(new RSASSASigner(KEY));

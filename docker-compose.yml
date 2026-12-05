@@ -14,7 +14,7 @@ x-db-passwords: &db-passwords
 # Each service's id and secret for obtaining a service token from User. User
 # is told the whole list; each caller only its own entry.
 x-client-secrets:
-  monolith: &monolith-secret ${MONOLITH_CLIENT_SECRET:-dev-monolith-secret-change-me}
+  order: &order-secret ${ORDER_CLIENT_SECRET:-dev-order-secret-change-me}
   payment: &payment-secret ${PAYMENT_CLIENT_SECRET:-dev-payment-secret-change-me}
 
 services:
@@ -23,7 +23,8 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      # The monolith's database, used until the last service is extracted.
+      # The monolith's database. No service uses it; it is kept as the source
+      # scripts/migrate-data.sh copies from, and for the health check below.
       POSTGRES_DB: ecommjava
       <<: *db-passwords
     volumes:
@@ -60,7 +61,7 @@ services:
       JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
       JWT_EPHEMERAL_KEY: ${JWT_EPHEMERAL_KEY:-true}
       SERVICE_CLIENTS: >-
-        monolith:${MONOLITH_CLIENT_SECRET:-dev-monolith-secret-change-me},payment:${PAYMENT_CLIENT_SECRET:-dev-payment-secret-change-me}
+        order:${ORDER_CLIENT_SECRET:-dev-order-secret-change-me},payment:${PAYMENT_CLIENT_SECRET:-dev-payment-secret-change-me}
     depends_on:
       postgres: { condition: service_healthy }
 
@@ -73,7 +74,7 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${PRODUCT_DB_PASSWORD:-product_dev}
       USER_SERVICE_URI: http://user-service:8081
       # The assistant asks Order about a shopper's order, with the shopper's token.
-      ORDER_SERVICE_URI: http://monolith:8080
+      ORDER_SERVICE_URI: http://order-service:8083
       REDIS_HOST: redis
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     depends_on:
@@ -89,7 +90,7 @@ services:
       SPRING_DATASOURCE_USERNAME: payment_svc
       SPRING_DATASOURCE_PASSWORD: ${PAYMENT_DB_PASSWORD:-payment_dev}
       USER_SERVICE_URI: http://user-service:8081
-      ORDER_SERVICE_URI: http://monolith:8080
+      ORDER_SERVICE_URI: http://order-service:8083
       SERVICE_CLIENT_ID: payment
       SERVICE_CLIENT_SECRET: *payment-secret
       RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
@@ -99,16 +100,17 @@ services:
       postgres: { condition: service_healthy }
       user-service: { condition: service_healthy }
 
-  monolith:
-    build: { context: ., dockerfile: Dockerfile, args: { MODULE: monolith } }
+  order-service:
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: order-service } }
     environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ecommjava
-      SPRING_DATASOURCE_USERNAME: postgres
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      SERVER_PORT: "8083"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/order_db
+      SPRING_DATASOURCE_USERNAME: order_svc
+      SPRING_DATASOURCE_PASSWORD: ${ORDER_DB_PASSWORD:-order_dev}
       USER_SERVICE_URI: http://user-service:8081
       PRODUCT_SERVICE_URI: http://product-service:8082
-      SERVICE_CLIENT_ID: monolith
-      SERVICE_CLIENT_SECRET: *monolith-secret
+      SERVICE_CLIENT_ID: order
+      SERVICE_CLIENT_SECRET: *order-secret
     depends_on:
       postgres: { condition: service_healthy }
       user-service: { condition: service_healthy }
@@ -120,7 +122,7 @@ services:
       USER_SERVICE_URI: http://user-service:8081
       PRODUCT_SERVICE_URI: http://product-service:8082
       PAYMENT_SERVICE_URI: http://payment-service:8084
-      MONOLITH_URI: http://monolith:8080
+      ORDER_SERVICE_URI: http://order-service:8083
       REDIS_HOST: redis
       # nginx overwrites X-Forwarded-For with the real client address, so the
       # gateway can key anonymous rate limits on it.
@@ -133,7 +135,7 @@ services:
       user-service: { condition: service_healthy }
       product-service: { condition: service_healthy }
       payment-service: { condition: service_healthy }
-      monolith: { condition: service_healthy }
+      order-service: { condition: service_healthy }
 
   nginx:
     build: { context: ., dockerfile: nginx/Dockerfile }

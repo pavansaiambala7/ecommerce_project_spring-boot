@@ -66,7 +66,7 @@ class JwtServiceTest {
 		assertEquals(42, jwtService.extractUserId(claims));
 		assertEquals("alice", jwtService.extractUsername(claims));
 		assertEquals(User.ROLE_NORMAL, claims.getClaimAsString("role"));
-		assertEquals("jtspringproject", claims.getClaimAsString("iss"));
+		assertEquals("shopkart", claims.getClaimAsString("iss"));
 	}
 
 	/**

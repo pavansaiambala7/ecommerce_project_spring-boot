@@ -69,7 +69,7 @@ public class GatewaySecurity {
 
 	@Bean
 	ReactiveJwtDecoder jwtDecoder(@Value("${app.jwt.jwk-set-uri}") String jwkSetUri,
-			@Value("${app.jwt.issuer:jtspringproject}") String issuer) {
+			@Value("${app.jwt.issuer:shopkart}") String issuer) {
 		NimbusReactiveJwtDecoder decoder = NimbusReactiveJwtDecoder.withJwkSetUri(jwkSetUri).build();
 		decoder.setJwtValidator(
 				new DelegatingOAuth2TokenValidator<>(new JwtTimestampValidator(), new JwtIssuerValidator(issuer)));

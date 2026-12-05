@@ -32,7 +32,7 @@ public class JwtProperties {
 	/** Lifetime of a service-to-service token. */
 	private long serviceTokenMinutes = 5;
 
-	private String issuer = "jtspringproject";
+	private String issuer = "shopkart";
 
 	public String getPrivateKey() {
 		return privateKey;
