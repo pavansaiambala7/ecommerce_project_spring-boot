@@ -1,4 +1,4 @@
--- The demo shopper, as in the monolith's data. ON CONFLICT leaves an existing
+-- The demo shopper. ON CONFLICT leaves an existing
 -- database alone, so this is safe on every start. There is no admin row: the
 -- admin is created by AdminSeeder from SEED_ADMIN_PASSWORD, or not at all.
 INSERT INTO customer (id, address, email, password, role, username) VALUES (2, '765, 5th Avenue', 'lisa@gmail.com', '$2b$10$pFwHGuBODZ9Ve3nvwHLMveYA/GUXzTzxKzkNk0fxhkNFFUlErMxCi', 'ROLE_NORMAL', 'lisa') ON CONFLICT DO NOTHING;

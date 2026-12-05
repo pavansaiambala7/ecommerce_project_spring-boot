@@ -5,8 +5,7 @@ WORKDIR /frontend
 COPY frontend/package*.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY frontend/ ./
-# --outDir overrides vite.config.js, whose outDir still points at the
-# monolith's static resources; the frontend source is left untouched.
+# The output stays inside this build stage; only dist/ is copied out below.
 RUN npx vite build --outDir dist --emptyOutDir
 
 FROM nginx:1.27-alpine

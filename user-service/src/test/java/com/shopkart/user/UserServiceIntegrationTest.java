@@ -256,7 +256,7 @@ class UserServiceIntegrationTest extends PostgresTestBase {
 	}
 
 	// ---------------------------------------------------------------------
-	// Authorization matrix, carried over from the monolith's ApiAuthorizationTest
+	// Authorization matrix: User's rows
 	// ---------------------------------------------------------------------
 
 	@Test

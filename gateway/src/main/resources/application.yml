@@ -38,9 +38,9 @@ spring:
         # A service that does not accept the connection within two seconds is
         # treated as down: the shopper gets a 503 instead of a hanging page.
         connect-timeout: 2000
-      # Rate limits, ported from the monolith's eight tiers. Each route names its
+      # Rate limits: eight tiers. Each route names its
       # tier in metadata; the key resolver buckets per tier and caller, so routes
-      # sharing a tier share one budget as they did in the monolith.
+      # sharing a tier share one budget.
       #
       # The limiter refills whole tokens per second, so "N per period" is a
       # bucket of (period in seconds x replenish) tokens with each request

@@ -57,12 +57,12 @@ jobs:
     strategy:
       matrix:
         include:
-          - { image: shopkart-user-service,    dockerfile: Dockerfile,       module: user-service }
-          - { image: shopkart-product-service, dockerfile: Dockerfile,       module: product-service }
-          - { image: shopkart-order-service,   dockerfile: Dockerfile,       module: order-service }
-          - { image: shopkart-payment-service, dockerfile: Dockerfile,       module: payment-service }
-          - { image: shopkart-gateway,         dockerfile: Dockerfile,       module: gateway }
-          - { image: shopkart-nginx,           dockerfile: nginx/Dockerfile, module: '' }
+          - { image: shopkart-user-service,    dockerfile: user-service/Dockerfile }
+          - { image: shopkart-product-service, dockerfile: product-service/Dockerfile }
+          - { image: shopkart-order-service,   dockerfile: order-service/Dockerfile }
+          - { image: shopkart-payment-service, dockerfile: payment-service/Dockerfile }
+          - { image: shopkart-gateway,         dockerfile: gateway/Dockerfile }
+          - { image: shopkart-nginx,           dockerfile: nginx/Dockerfile }
     steps:
       - uses: actions/checkout@v4
       - name: Explain the missing role
@@ -87,7 +87,7 @@ jobs:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
         run: |
           IMAGE="$REGISTRY/${{ matrix.image }}"
-          docker build -f ${{ matrix.dockerfile }} ${{ matrix.module && format('--build-arg MODULE={0}', matrix.module) || '' }} \
+          docker build -f ${{ matrix.dockerfile }} \
             -t "$IMAGE:${GITHUB_SHA::7}" -t "$IMAGE:latest" .
           docker push "$IMAGE:${GITHUB_SHA::7}"
           docker push "$IMAGE:latest"

@@ -20,7 +20,7 @@ import com.shopkart.common.security.RestAccessDeniedHandler;
 import com.shopkart.common.security.RestAuthenticationEntryPoint;
 import com.shopkart.common.security.TokenAuthentication;
 
-/** The monolith's rules for the payment paths, verified against User's published keys. */
+/** Payment's rules for the payment paths, verified against User's published keys. */
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity

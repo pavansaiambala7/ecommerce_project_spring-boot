@@ -51,9 +51,9 @@ public class PaymentService {
         payment.setTransactionId(UUID.randomUUID().toString());
 
         if (method == Payment.PaymentMethod.COD) {
-            // Nothing has been paid yet: the cash changes hands at the door. The
-            // monolith recorded SUCCESS here and the order became PAID with no
-            // money taken. Now the payment waits as PENDING, and Order only
+            // Nothing has been paid yet: the cash changes hands at the door.
+            // Recording SUCCESS here would make the order PAID with no money
+            // taken. So the payment waits as PENDING, and Order only
             // learns the order may ship; delivery tells Payment it was collected.
             payment.setStatus(Payment.PaymentStatus.PENDING);
             payment = paymentDao.save(payment);
@@ -99,8 +99,8 @@ public class PaymentService {
         if (payment.getRazorpayPaymentId() != null) {
             // The money goes back first. If the gateway refuses, it throws, and
             // nothing here has changed: the payment is still SUCCESS and Order
-            // is told nothing. Marking it REFUNDED without this call - as the
-            // monolith did - told the shop the money was returned when it was not.
+            // is told nothing. Marking it REFUNDED without this call would tell
+            // the shop the money was returned when it was not.
             gateway.refund(payment.getRazorpayPaymentId());
         } else {
             // Cash on delivery (or a payment taken outside Razorpay): there is no

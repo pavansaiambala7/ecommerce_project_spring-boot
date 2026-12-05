@@ -31,10 +31,9 @@ import com.shopkart.support.TestTokens;
  * Proves the stock row lock actually prevents overselling, now that the lock
  * lives behind Product's reservation API.
  *
- * <p>These tests began in the monolith as OrderConcurrencyTest, racing
- * {@code OrderService.createOrder}. Order no longer touches product rows; every
- * order's stock is taken by {@code POST /internal/reservations}, so the race is
- * now run against that endpoint, over HTTP, with a service token, exactly as
+ * <p>Order never touches product rows; every order's stock is taken by
+ * {@code POST /internal/reservations}, so the race is run against that
+ * endpoint, over HTTP, with a service token, exactly as
  * Order calls it. The assertions are the same: stock never goes negative, and
  * the number of buyers who succeed equals the number of units that existed.
  *

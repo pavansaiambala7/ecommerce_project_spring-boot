@@ -17,8 +17,7 @@ import com.shopkart.user.support.PostgresTestBase;
 
 /**
  * The address book against real PostgreSQL, where the one-default rule is a
- * partial unique index. Moved from the monolith's StorefrontIntegrationTest
- * with the address book itself; the assertions are unchanged.
+ * partial unique index.
  */
 @SpringBootTest
 @ActiveProfiles("test")

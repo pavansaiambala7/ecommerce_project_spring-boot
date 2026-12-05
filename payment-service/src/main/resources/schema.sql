@@ -2,7 +2,7 @@
 -- for retried requests. (The outbox table comes from common's outbox-schema.sql,
 -- listed after this file in spring.sql.init.schema-locations.)
 --
--- The same tables as the monolith's. payments.order_id names an order in
+-- payments.order_id names an order in
 -- Order's database: a plain id, no foreign key. Idempotent: runs on every start.
 
 CREATE TABLE IF NOT EXISTS payments (

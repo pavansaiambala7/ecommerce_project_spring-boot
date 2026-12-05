@@ -1,7 +1,8 @@
-reference-monolith/
 target/
 node_modules/
 frontend/dist/
+product-service/tools/catalogue.csv*
+__pycache__/
 .env
 *.log
 .idea/

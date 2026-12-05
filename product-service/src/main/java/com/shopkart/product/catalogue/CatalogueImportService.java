@@ -28,7 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.shopkart.common.exception.BusinessRuleException;
 
 /**
- * Bulk-loads products from the CSV that {@code tools/generate_catalogue.py}
+ * Bulk-loads products from the CSV that {@code product-service/tools/generate_catalogue.py}
  * writes, over HTTP.
  *
  * <p>This exists so that loading a catalogue does not need shell access to the

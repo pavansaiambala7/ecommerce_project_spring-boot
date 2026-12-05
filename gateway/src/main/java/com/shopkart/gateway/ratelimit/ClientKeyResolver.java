@@ -17,8 +17,8 @@ import reactor.core.publisher.Mono;
  *
  * <p>The tier comes from the route's {@code tier} metadata rather than the route
  * id. Several routes share a tier - the general API limit spans all four
- * services - and the monolith counted all of it in one bucket per caller, so
- * splitting the routes must not quietly multiply the limit by four.
+ * services - and it is one budget per caller, so splitting the routes by
+ * service must not quietly multiply the limit by four.
  *
  * <p>The caller is the signed-in user when the token checked out, otherwise the
  * client address. A user keeps one budget across devices and networks, and

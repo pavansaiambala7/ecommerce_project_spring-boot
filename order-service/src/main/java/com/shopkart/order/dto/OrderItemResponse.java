@@ -23,8 +23,8 @@ public class OrderItemResponse {
         OrderItemResponse dto = new OrderItemResponse();
         dto.id = item.getId();
         dto.productId = item.getProductId();
-        // The name when it was ordered, not today's: the monolith read the live
-        // product here, so renaming a product used to rename it on old orders too.
+        // The name when it was ordered, not today's: reading the live product
+        // here would let renaming a product rename it on old orders too.
         dto.productName = item.getProductName();
         dto.quantity = item.getQuantity();
         dto.unitPrice = item.getPrice();

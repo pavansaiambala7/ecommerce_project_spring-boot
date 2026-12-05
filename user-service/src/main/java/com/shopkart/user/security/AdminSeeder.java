@@ -18,7 +18,7 @@ import com.shopkart.user.model.User;
  * <p>The admin used to be a row in data.sql whose password was printed in the
  * README, so anyone reading it could sign in to the live store as its admin.
  * Now no admin exists unless the operator chooses its password. An admin that
- * already exists - in a database copied from the monolith, with the published
+ * already exists - in a database copied from before, with the published
  * password - takes the configured one, so the old password stops working on
  * the first start with the variable set.
  */

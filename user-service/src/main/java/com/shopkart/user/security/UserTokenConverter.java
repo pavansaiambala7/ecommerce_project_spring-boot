@@ -14,8 +14,7 @@ import com.shopkart.common.security.ServicePrincipal;
 import com.shopkart.common.security.TokenAuthentication;
 
 /**
- * Builds the caller from a verified token, as the monolith's filter did: the
- * account is loaded fresh, so a token for a deleted account stops working at
+ * Builds the caller from a verified token. The account is loaded fresh, so a token for a deleted account stops working at
  * once and a role change applies on the next request rather than when the token
  * expires. User owns the accounts, so it can afford that lookup; the other
  * services take the token's word for the remaining fifteen minutes.

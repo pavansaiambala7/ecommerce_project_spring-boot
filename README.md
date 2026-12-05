@@ -4,12 +4,32 @@ An Indian marketplace - 50,000 products, hybrid semantic search, a Gemini shoppi
 Razorpay payments - built as four Spring Boot services behind an API gateway, with a React
 storefront.
 
-> **The single-application version is preserved at the tag `monolith-final`.** This branch
-> replaces it with four services. It was split to give each part of the shop its own database,
-> its own deploy and its own failure boundary: a slow embedding job or a Gemini outage can no
-> longer exhaust the connection pool that checkout needs, the catalogue can be scaled on its own,
-> and every boundary between the parts is an explicit, tested HTTP contract instead of a JPA
-> relationship anyone could reach across.
+Each part of the shop has its own database, its own image and its own failure boundary: a slow
+embedding job or a Gemini outage cannot exhaust the connection pool that checkout needs, the
+catalogue can be scaled on its own, and every boundary between the parts is an explicit, tested
+HTTP contract. (The earlier single-application version is kept only as the git tag
+`monolith-final`.)
+
+## Repository layout
+
+```
+frontend/          React storefront (Vite), served by nginx
+user-service/      accounts, tokens, addresses          pom.xml, Dockerfile, src/
+product-service/   catalogue, search, stock, assistant  pom.xml, Dockerfile, src/, tools/
+order-service/     carts, checkout, orders              pom.xml, Dockerfile, src/
+payment-service/   cash on delivery, Razorpay, refunds  pom.xml, Dockerfile, src/
+gateway/           the public entry point               pom.xml, Dockerfile, src/
+common/            code every service shares (a library, not a service)
+nginx/             the SPA's web server and the proxy to the gateway
+infra/             PostgreSQL first-start script (one database and login per service)
+deploy/            AWS: bootstrap, deploy with readiness gate, backups
+scripts/           end-to-end check, search snapshot, one-off data migration
+docs/              architecture decisions (adr/) and the migration record (migration/)
+```
+
+Every service folder is self-contained: its own build, image, schema and tests. They share only
+the parent `pom.xml` and `common/`, which is why each image is built from the repository root
+(`docker build -f order-service/Dockerfile .`).
 
 Demo shopper: `lisa` / `765`. There is no default admin: set `SEED_ADMIN_PASSWORD` (12+
 characters) and the `admin` account is created with that password at startup.
@@ -139,7 +159,8 @@ the cut-over from the monolith: [deploy/README.md](deploy/README.md).
 
 ## More
 
-- [MIGRATION_NOTES.md](MIGRATION_NOTES.md): where every class and table went, and every place the
-  code disagreed with the plan.
-- [PROGRESS.md](PROGRESS.md): what each phase did, its test counts and checks.
+- [docs/migration/MIGRATION_NOTES.md](docs/migration/MIGRATION_NOTES.md): where every class and
+  table went in the split, and every place the code disagreed with the plan.
+- [docs/migration/PROGRESS.md](docs/migration/PROGRESS.md): what each phase of the split did, its
+  test counts and checks.
 - [ROADMAP.md](ROADMAP.md): what comes next.

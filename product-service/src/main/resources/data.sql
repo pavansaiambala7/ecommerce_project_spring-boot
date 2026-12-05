@@ -1,5 +1,5 @@
 -- Seed data: the department tree and the 96 hand-written products with their
--- rupee prices and photographs, as in the monolith. Runs on every start, so
+-- rupee prices and photographs. Runs on every start, so
 -- every insert tolerates an existing row.
 
 

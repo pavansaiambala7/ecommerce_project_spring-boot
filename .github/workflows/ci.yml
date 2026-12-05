@@ -31,7 +31,6 @@ jobs:
               - 'common/**'
               - 'pom.xml'
               - '.mvn/**'
-              - 'Dockerfile'
             user-service: ['user-service/**']
             product-service: ['product-service/**']
             order-service: ['order-service/**']

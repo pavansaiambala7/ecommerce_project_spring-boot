@@ -25,9 +25,8 @@ import com.shopkart.support.WithMockAppUser;
  * read the user table, change any password, and mutate the catalogue.
  *
  * <p>Runs the real filter chain - no {@code addFilters = false} - because the
- * behaviour under test lives in the filters. What remains are Order's rows of
- * the monolith's matrix; the others moved with their services (user, address
- * and sign-in rows to User, catalogue rows to Product, payment rows to Payment).
+ * behaviour under test lives in the filters. These are Order's rows of the
+ * authorization matrix; each other service tests its own.
  */
 @SpringBootTest
 @AutoConfigureMockMvc

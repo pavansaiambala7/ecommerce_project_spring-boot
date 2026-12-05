@@ -1,7 +1,6 @@
 -- User's database: accounts, refresh tokens and the address book.
 --
--- Same tables and constraints as the monolith's (see monolith schema.sql, which
--- was derived from the applied Flyway migrations). Idempotent: runs on every
+-- Idempotent: runs on every
 -- start, before Hibernate validates the entities against it.
 
 CREATE TABLE IF NOT EXISTS customer (

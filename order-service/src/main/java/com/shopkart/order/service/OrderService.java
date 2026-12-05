@@ -306,9 +306,9 @@ public class OrderService {
      * Records that an order has been paid. Shaped like
      * POST /internal/orders/{id}/payment-succeeded.
      *
-     * <p>Goes through {@code canTransitionTo}, unlike the monolith's settle(),
-     * which set PAID unconditionally and so could re-activate a cancelled order
-     * whose stock had already been returned. A refusal is reported, not thrown:
+     * <p>Goes through {@code canTransitionTo}: setting PAID unconditionally
+     * could re-activate a cancelled order whose stock had already been
+     * returned. A refusal is reported, not thrown:
      * the caller's own transaction must not be rolled back by it.
      *
      * @return true when the order is PAID, including when it already was

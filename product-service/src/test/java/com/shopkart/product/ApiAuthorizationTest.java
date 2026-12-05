@@ -26,7 +26,7 @@ import com.shopkart.support.WithMockAppUser;
  *
  * <p>Runs the real filter chain - no {@code addFilters = false} - because the
  * behaviour under test lives in the filters. These are the catalogue rows of the
- * monolith's matrix, which moved here with the catalogue.
+ * authorization matrix.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -106,8 +106,7 @@ class ApiAuthorizationTest extends PostgresTestBase {
 
 	/**
 	 * The storefront keeps sending whatever token it holds. On a public path an
-	 * expired or broken one is ignored, as the monolith's filter ignored it,
-	 * rather than turning browsing into a 401.
+	 * expired or broken one is ignored rather than turning browsing into a 401.
 	 */
 	@Test
 	void anInvalidTokenIsIgnoredOnPublicPaths() throws Exception {

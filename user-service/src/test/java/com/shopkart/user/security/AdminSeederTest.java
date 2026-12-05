@@ -55,7 +55,7 @@ class AdminSeederTest {
 		assertTrue(encoder.matches("a-long-admin-password", saved.getValue().getPassword()));
 	}
 
-	/** A database copied from the monolith already has the admin, with the published password. */
+	/** A database copied from before already has the admin, with the published password. */
 	@Test
 	void anExistingAdminGetsTheConfiguredPasswordInsteadOfThePublishedOne() throws Exception {
 		User existing = new User();

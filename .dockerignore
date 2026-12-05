@@ -1,6 +1,6 @@
-reference-monolith
 **/target
-frontend/node_modules
+**/node_modules
 frontend/dist
+product-service/tools
 .git
 *.md

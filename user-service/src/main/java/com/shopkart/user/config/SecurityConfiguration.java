@@ -62,8 +62,8 @@ public class SecurityConfiguration {
 				// these, and a service token opens nothing else.
 				.requestMatchers("/internal/**").hasAuthority(TokenAuthentication.AUTHORITY_INTERNAL)
 
-				// Administrative: the user directory. As in the monolith, "/*"
-				// also catches /api/users/me; carried over unchanged (MIGRATION_NOTES).
+				// Administrative: the user directory. "/*" also catches
+				// /api/users/me, which is therefore admin-only too.
 				.requestMatchers(HttpMethod.GET, "/api/users", "/api/users/*").hasRole("ADMIN")
 
 				// Everything else requires a signed-in customer; services

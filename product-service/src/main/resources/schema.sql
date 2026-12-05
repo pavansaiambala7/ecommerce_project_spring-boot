@@ -1,9 +1,6 @@
 -- Product's database: departments, products, search suggestions and stock
 -- reservations.
 --
--- The same tables as the monolith's (whose schema.sql was derived from the
--- applied Flyway migrations), less product.customer_id: products have had no
--- owner since the boundaries were drawn, and the column was never read.
 -- Idempotent: runs on every start, before Hibernate validates the entities.
 
 CREATE EXTENSION IF NOT EXISTS vector;

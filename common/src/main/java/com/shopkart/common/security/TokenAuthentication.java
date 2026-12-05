@@ -15,8 +15,8 @@ import org.springframework.security.oauth2.jwt.Jwt;
  * Turns a verified token into the authentication controllers see.
  *
  * <p>User tokens carry the account's single stored role, {@code ROLE_ADMIN} or
- * {@code ROLE_NORMAL}; the authorities are derived from it exactly as the
- * monolith derived them, so every {@code hasRole} rule keeps its meaning. Service
+ * {@code ROLE_NORMAL}; every service derives the authorities from it the same
+ * way, so a {@code hasRole} rule means the same thing everywhere. Service
  * tokens carry {@code scope=internal} and get {@code SCOPE_internal} and nothing
  * else.
  *

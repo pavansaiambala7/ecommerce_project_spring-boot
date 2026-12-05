@@ -21,8 +21,8 @@ import com.shopkart.common.security.RestAuthenticationEntryPoint;
 import com.shopkart.common.security.TokenAuthentication;
 
 /**
- * Order's rules: the monolith's, less the user, catalogue and payment paths that
- * moved out with their controllers, verified against User's published keys.
+ * Order's rules for the cart and order paths, verified against User's published
+ * keys.
  */
 @Configuration
 @EnableWebSecurity
@@ -71,7 +71,7 @@ public class SecurityConfiguration {
 
 				// An order's headline facts: Product's assistant asks with the
 				// shopper's own token, and the controller shows a shopper only
-				// their own orders (MIGRATION_NOTES 4).
+				// their own orders (docs/migration/MIGRATION_NOTES.md, note 4).
 				.requestMatchers(HttpMethod.GET, "/internal/orders/*")
 					.hasAnyAuthority(TokenAuthentication.AUTHORITY_INTERNAL, TokenAuthentication.ROLE_USER)
 

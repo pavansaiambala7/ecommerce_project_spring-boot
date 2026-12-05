@@ -133,8 +133,8 @@ public class RazorpayPaymentService {
 	 *
 	 * <p>The order's move to PAID is Order's decision, not this method's: it is
 	 * reported, and Order refuses it if the order can no longer be paid - say it
-	 * was cancelled while the customer was in Razorpay's widget. The monolith set
-	 * PAID unconditionally here and so re-activated such orders.
+	 * was cancelled while the customer was in Razorpay's widget. Setting PAID
+	 * here unconditionally would re-activate such orders.
 	 */
 	@Transactional
 	public Payment settle(Payment payment, String razorpayPaymentId, String signature) {

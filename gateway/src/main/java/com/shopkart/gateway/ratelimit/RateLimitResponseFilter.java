@@ -18,12 +18,12 @@ import com.shopkart.gateway.web.ApiErrors;
 import reactor.core.publisher.Mono;
 
 /**
- * Makes the gateway's rate limiting answer the way the monolith's did.
+ * Makes the gateway's rate limiting answer the way the API documents it.
  *
  * <p>Spring Cloud Gateway's limiter refuses with an empty 429 and reports its
  * bucket in tokens. The storefront reads {@code Retry-After} to tell the shopper
  * when to try again, and the API promises the error envelope on every refusal,
- * so the refusal is rewritten here: the envelope with the monolith's message,
+ * so the refusal is rewritten here: the envelope with the API's message,
  * {@code Retry-After}, and the limit and remaining count in requests rather than
  * tokens.
  *
@@ -81,7 +81,7 @@ public class RateLimitResponseFilter implements WebFilter {
 		return Math.max(1, (requested + replenish - 1) / replenish);
 	}
 
-	/** Tokens to requests, under the monolith's header names. */
+	/** Tokens to requests, under the API's X-RateLimit header names. */
 	static void rewriteHeaders(HttpHeaders headers) {
 		if (!headers.containsKey(REQUESTED)) {
 			return;

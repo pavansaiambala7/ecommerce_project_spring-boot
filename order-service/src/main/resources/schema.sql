@@ -2,11 +2,8 @@
 -- requests. (The outbox table comes from common's outbox-schema.sql, listed
 -- after this file in spring.sql.init.schema-locations.)
 --
--- The same tables as the monolith's, whose schema was derived from the applied
--- Flyway migrations. customer_id and product_id are plain ids naming rows in
--- User's and Product's databases: no foreign keys cross a service. Bringing an
--- old monolith database to this shape is scripts/migrate/legacy-upgrade.sql's
--- job, run by scripts/migrate-data.sh; this file only describes order_db.
+-- customer_id and product_id are plain ids naming rows in User's and Product's
+-- databases: no foreign keys cross a service. This file only describes order_db.
 --
 -- Idempotent: runs on every start, before Hibernate validates the entities.
 -- Constraints are declared inline because PostgreSQL has no

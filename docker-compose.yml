@@ -23,16 +23,15 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      # The monolith's database. No service uses it; it is kept as the source
-      # scripts/migrate-data.sh copies from, and for the health check below.
-      POSTGRES_DB: ecommjava
+      # The services' four databases and logins are created by infra/postgres-init.sh.
+      POSTGRES_DB: postgres
       <<: *db-passwords
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/postgres-init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
       - ./infra/postgres-init.sql:/infra/postgres-init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d ecommjava"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -50,7 +49,7 @@ services:
       retries: 20
 
   user-service:
-    build: { context: ., dockerfile: Dockerfile, args: { MODULE: user-service } }
+    build: { context: ., dockerfile: user-service/Dockerfile }
     environment:
       SERVER_PORT: "8081"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/user_db
@@ -68,7 +67,7 @@ services:
       postgres: { condition: service_healthy }
 
   product-service:
-    build: { context: ., dockerfile: Dockerfile, args: { MODULE: product-service } }
+    build: { context: ., dockerfile: product-service/Dockerfile }
     environment:
       SERVER_PORT: "8082"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/product_db
@@ -85,7 +84,7 @@ services:
       user-service: { condition: service_healthy }
 
   payment-service:
-    build: { context: ., dockerfile: Dockerfile, args: { MODULE: payment-service } }
+    build: { context: ., dockerfile: payment-service/Dockerfile }
     environment:
       SERVER_PORT: "8084"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/payment_db
@@ -103,7 +102,7 @@ services:
       user-service: { condition: service_healthy }
 
   order-service:
-    build: { context: ., dockerfile: Dockerfile, args: { MODULE: order-service } }
+    build: { context: ., dockerfile: order-service/Dockerfile }
     environment:
       SERVER_PORT: "8083"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/order_db
@@ -120,7 +119,7 @@ services:
       product-service: { condition: service_healthy }
 
   gateway:
-    build: { context: ., dockerfile: Dockerfile, args: { MODULE: gateway } }
+    build: { context: ., dockerfile: gateway/Dockerfile }
     environment:
       USER_SERVICE_URI: http://user-service:8081
       PRODUCT_SERVICE_URI: http://product-service:8082

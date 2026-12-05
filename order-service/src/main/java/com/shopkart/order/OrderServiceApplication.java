@@ -6,7 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
- * Carts, orders and their lifecycle. The last service out of the monolith.
+ * Carts, orders and their lifecycle.
  * Scheduling drives the sweeper for stalled reservations and the outbox relay
  * that returns stock to Product.
  */

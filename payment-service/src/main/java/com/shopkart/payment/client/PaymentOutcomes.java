@@ -9,8 +9,8 @@ import com.shopkart.payment.razorpay.RazorpayPaymentService;
 
 /**
  * Hears when Order refuses a payment notification: the order was cancelled
- * while the shopper was paying, so the payment must be given back. In the
- * monolith this refusal was only logged, and the shop kept the money.
+ * while the shopper was paying, so the payment must be given back rather than
+ * kept.
  */
 @Component
 public class PaymentOutcomes implements OutboxOutcomeListener {

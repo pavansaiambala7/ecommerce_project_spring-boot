@@ -24,7 +24,7 @@ import com.shopkart.support.TestTokens;
 
 /**
  * Product's side of the contract with Order: the shapes Order's client reads,
- * and who may call. Order's side is RestProductCatalogTest in the monolith.
+ * and who may call. Order's side is order-service's RestProductCatalogTest.
  */
 @SpringBootTest
 @AutoConfigureMockMvc

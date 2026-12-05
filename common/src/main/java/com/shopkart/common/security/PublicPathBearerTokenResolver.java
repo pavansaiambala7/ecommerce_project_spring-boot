@@ -10,7 +10,7 @@ import jakarta.servlet.http.HttpServletRequest;
  * Ignores the bearer token on public paths.
  *
  * <p>A resource server rejects every request carrying an invalid token with 401,
- * even on a path anyone may call. The monolith treated an invalid token as no
+ * even on a path anyone may call. ShopKart treats an invalid token there as no
  * token, and the storefront relies on that: it keeps sending the token it has, so
  * a shopper whose access token expired while browsing would otherwise get 401s on
  * the catalogue itself. On public paths the token is therefore not read at all.

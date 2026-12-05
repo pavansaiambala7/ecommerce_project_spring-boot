@@ -26,8 +26,8 @@ import jakarta.validation.constraints.Positive;
  *
  * <p>Unlike every other internal endpoint this one also accepts a shopper's own
  * token, because Product's assistant asks on the shopper's behalf
- * (MIGRATION_NOTES 4). A service token sees any order; a shopper sees only their
- * own, and someone else's order is "not found" rather than "forbidden", so
+ * (docs/migration/MIGRATION_NOTES.md, note 4). A service token sees any order;
+ * a shopper sees only their own, and someone else's order is "not found" rather than "forbidden", so
  * guessing numbers reveals nothing about which ones exist.
  */
 @RestController

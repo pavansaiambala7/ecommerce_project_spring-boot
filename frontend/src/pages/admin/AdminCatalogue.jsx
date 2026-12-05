@@ -117,7 +117,7 @@ export default function AdminCatalogue() {
 
       <Paper sx={{ p: { xs: 2, sm: 3 }, mb: 3 }}>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          Upload the CSV from <code>tools/generate_catalogue.py</code> (plain or <code>.gz</code>). Products are
+          Upload the CSV from <code>product-service/tools/generate_catalogue.py</code> (plain or <code>.gz</code>). Products are
           matched on <code>external_id</code>, so uploading the same file again updates rather than duplicates.
         </Typography>
 

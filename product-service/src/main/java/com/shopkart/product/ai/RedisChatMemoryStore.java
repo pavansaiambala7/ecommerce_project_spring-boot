@@ -17,11 +17,10 @@ import dev.langchain4j.store.memory.chat.ChatMemoryStore;
 /**
  * The assistant's conversations, kept in Redis rather than in the JVM.
  *
- * <p>In the monolith they lived in a Caffeine cache, so a restart forgot every
- * conversation and a second instance could not continue one the first had
- * started. Each conversation expires an hour after its last turn, as the cache
- * entries did; the cache's cap on the number of sessions becomes Redis's memory
- * limit, which evicts the conversations closest to expiring first.
+ * <p>An in-JVM cache would forget every conversation on a restart, and a second
+ * instance could not continue one the first had started. Each conversation
+ * expires an hour after its last turn; the cap on the number of sessions is
+ * Redis's memory limit, which evicts the conversations closest to expiring first.
  *
  * <p>Redis being unavailable degrades the assistant rather than breaking it: it
  * answers each message on its own, without the earlier turns, instead of

@@ -110,9 +110,8 @@ public class GatewaySecurity {
 	}
 
 	/**
-	 * CORS moved here from the monolith with the same settings: the gateway is
-	 * now the only thing a browser talks to. The services no longer answer CORS
-	 * themselves, so there is one policy and nothing to keep in step.
+	 * CORS lives here: the gateway is the only thing a browser talks to. The
+	 * services do not answer CORS themselves, so there is one policy and nothing to keep in step.
 	 */
 	@Bean
 	CorsConfigurationSource corsConfigurationSource(
