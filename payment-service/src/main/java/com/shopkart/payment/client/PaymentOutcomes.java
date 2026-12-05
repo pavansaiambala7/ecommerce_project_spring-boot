@@ -28,11 +28,13 @@ public class PaymentOutcomes implements OutboxOutcomeListener {
 
 	@Override
 	public void refused(String destination, String path, String body, String reason) {
-		if (!path.endsWith("/payment-succeeded")) {
-			return;
-		}
 		try {
-			payments.returnRefusedPayment(objectMapper.readValue(body, PaymentEvent.class).paymentId(), reason);
+			int paymentId = objectMapper.readValue(body, PaymentEvent.class).paymentId();
+			if (path.endsWith("/payment-succeeded")) {
+				payments.returnRefusedPayment(paymentId, reason);
+			} else if (path.endsWith("/cod-confirmed")) {
+				payments.cancelRefusedCashOnDelivery(paymentId, reason);
+			}
 		} catch (JsonProcessingException e) {
 			throw new IllegalStateException("Unreadable payment-succeeded message: " + body, e);
 		}

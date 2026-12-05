@@ -18,4 +18,10 @@ public interface OrderPaymentEvents {
 	void paymentSucceeded(int orderId, int paymentId);
 
 	void paymentRefunded(int orderId, int paymentId);
+
+	/**
+	 * The shopper chose cash on delivery: nothing is paid yet, but the order may
+	 * be shipped. Order refuses it (409) if the order is no longer open.
+	 */
+	void codConfirmed(int orderId, int paymentId);
 }

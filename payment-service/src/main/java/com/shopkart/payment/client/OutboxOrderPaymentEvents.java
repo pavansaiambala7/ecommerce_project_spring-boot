@@ -24,6 +24,11 @@ class OutboxOrderPaymentEvents implements OrderPaymentEvents {
 	}
 
 	@Override
+	public void codConfirmed(int orderId, int paymentId) {
+		outbox.send(ORDER, "/internal/orders/" + orderId + "/cod-confirmed", Map.of("paymentId", paymentId));
+	}
+
+	@Override
 	public void paymentRefunded(int orderId, int paymentId) {
 		outbox.send(ORDER, "/internal/orders/" + orderId + "/payment-refunded", Map.of("paymentId", paymentId));
 	}

@@ -117,6 +117,7 @@ services:
       SPRING_DATASOURCE_USERNAME: order_svc
       SPRING_DATASOURCE_PASSWORD: ${ORDER_DB_PASSWORD}
       PRODUCT_SERVICE_URI: http://product-service:8082
+      PAYMENT_SERVICE_URI: http://payment-service:8084
       SERVICE_CLIENT_ID: order
       SERVICE_CLIENT_SECRET: ${ORDER_CLIENT_SECRET}
     depends_on:

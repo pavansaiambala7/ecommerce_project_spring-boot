@@ -69,6 +69,14 @@ public class InternalOrderController {
 		return ResponseEntity.ok(ApiResponse.success("Payment recorded", null));
 	}
 
+	/** Payment's outbox: the shopper chose cash on delivery. 409 if the order is no longer open. */
+	@PostMapping("/{orderId}/cod-confirmed")
+	public ResponseEntity<ApiResponse<Void>> codConfirmed(@PathVariable int orderId,
+			@Valid @RequestBody PaymentEvent event) {
+		orderService.recordCodConfirmed(orderId, event.paymentId());
+		return ResponseEntity.ok(ApiResponse.success("Cash on delivery confirmed", null));
+	}
+
 	/** Payment's outbox, telling Order money was returned. Idempotent, as before. */
 	@PostMapping("/{orderId}/payment-refunded")
 	public ResponseEntity<ApiResponse<Void>> paymentRefunded(@PathVariable int orderId,

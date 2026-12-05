@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS orders (
     customer_id   integer NOT NULL,
     total_amount  numeric(12, 2) NOT NULL DEFAULT 0,
     status        varchar(20) NOT NULL DEFAULT 'CREATED',
+    cod_confirmed boolean NOT NULL DEFAULT false,
     created_at    timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at    timestamp DEFAULT CURRENT_TIMESTAMP,
     ship_name     varchar(100),
@@ -75,3 +76,8 @@ CREATE TABLE IF NOT EXISTS idempotent_request (
     PRIMARY KEY (customer_id, idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS idx_idempotent_created ON idempotent_request (created_at);
+
+-- Changes to live tables, written by hand because there are no versioned
+-- migrations (README, "Schema management"). Each is a no-op once applied.
+-- Bug 5: cash on delivery confirmed, so the order may ship unpaid.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS cod_confirmed boolean NOT NULL DEFAULT false;

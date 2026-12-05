@@ -32,6 +32,7 @@ import com.shopkart.common.exception.ResourceNotFoundException;
 import com.shopkart.common.exception.ServiceUnavailableException;
 import com.shopkart.support.ImmediateTransactions;
 import org.springframework.transaction.support.TransactionTemplate;
+import com.shopkart.order.client.PaymentNotifications;
 import com.shopkart.order.client.StockReservations;
 import com.shopkart.order.client.StockReservations.Line;
 import com.shopkart.order.client.StockReservations.ReservedLine;
@@ -66,6 +67,9 @@ class OrderServiceTest {
 
     @Mock
     private StockReservations stockReservations;
+
+    @Mock
+    private PaymentNotifications paymentNotifications;
 
     /** Runs each step at once; that the steps commit separately is checked against PostgreSQL. */
     @Spy

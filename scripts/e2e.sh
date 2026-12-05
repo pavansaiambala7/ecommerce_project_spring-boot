@@ -79,9 +79,15 @@ ok "order $ORDER created"
 [[ "$(stock)" == "$((BEFORE - 2))" ]] || fail "stock should drop by 2 (was $BEFORE, now $(stock))"
 ok "stock reserved: $BEFORE -> $((BEFORE - 2))"
 
-call POST /api/payments "{\"orderId\":$ORDER,\"method\":\"COD\"}" > /dev/null; expect 201 "payment"
-eventually "order $ORDER marked PAID through the outbox" \
-  "[[ \$(call GET /api/orders/$ORDER | json \"d['data']['status']\") == PAID ]] && echo yes"
+payment="$(call POST /api/payments "{\"orderId\":$ORDER,\"method\":\"COD\"}")"; expect 201 "payment"
+# Cash on delivery is not paid until the courier collects it: the payment waits
+# as PENDING and the order stays CREATED (it may ship, but it is not PAID).
+[[ "$(json "d['data']['status']" <<<"$payment")" == "PENDING" ]] || fail "a COD payment should be PENDING"
+ok "cash on delivery recorded as pending"
+sleep 3
+[[ "$(call GET /api/orders/$ORDER | json "d['data']['status']")" == "CREATED" ]] \
+  || fail "a COD order should stay CREATED until delivered"
+ok "COD order $ORDER is not marked paid before delivery"
 
 # --- a second order, cancelled -----------------------------------------------
 second="$(call POST /api/orders "{\"items\":[{\"productId\":$PRODUCT,\"quantity\":1}]}")"; expect 201 "direct order"

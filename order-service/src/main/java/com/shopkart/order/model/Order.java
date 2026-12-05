@@ -42,6 +42,13 @@ public class Order {
     @Column(nullable = false)
     private OrderStatus status = OrderStatus.CREATED;
 
+    /**
+     * The shopper chose cash on delivery and Payment confirmed it. Such an order
+     * is unpaid but may ship, and is not expired for being unpaid.
+     */
+    @Column(name = "cod_confirmed", nullable = false)
+    private boolean codConfirmed;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
@@ -169,6 +176,22 @@ public class Order {
 
     public void setStatus(OrderStatus status) {
         this.status = status;
+    }
+
+    public boolean isCodConfirmed() {
+        return codConfirmed;
+    }
+
+    public void setCodConfirmed(boolean codConfirmed) {
+        this.codConfirmed = codConfirmed;
+    }
+
+    /**
+     * The status rules, plus the one exception that depends on the order rather
+     * than its status: a cash-on-delivery order ships before it is paid.
+     */
+    public boolean canMoveTo(OrderStatus next) {
+        return status.canTransitionTo(next) || (status == OrderStatus.CREATED && next == OrderStatus.SHIPPED && codConfirmed);
     }
 
     public LocalDateTime getCreatedAt() {

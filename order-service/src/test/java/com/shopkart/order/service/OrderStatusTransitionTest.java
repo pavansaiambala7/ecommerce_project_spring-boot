@@ -101,7 +101,8 @@ class OrderStatusTransitionTest {
 		stock = new ShelfStock();
 		stock.shelf.put(PRODUCT_ID, STOCK_ON_HAND);
 		stock.taken.put(ORDER_ID, new StockReservations.Line(PRODUCT_ID, ORDERED_QUANTITY));
-		orderService = new OrderService(orderDao, userDirectory, stock, ImmediateTransactions.template());
+		orderService = new OrderService(orderDao, userDirectory, stock, ImmediateTransactions.template(),
+				orderId -> { });
 
 		OrderItem item = new OrderItem(PRODUCT_ID, ORDERED_QUANTITY);
 		item.setPrice(new BigDecimal("3.00"));

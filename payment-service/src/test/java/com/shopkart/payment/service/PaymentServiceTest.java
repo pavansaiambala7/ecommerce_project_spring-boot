@@ -105,6 +105,42 @@ class PaymentServiceTest {
         verify(orderPaymentEvents).paymentSucceeded(1, 5);
     }
 
+    /**
+     * Bug 5: cash on delivery was recorded as paid the moment the order was
+     * placed, and the order became PAID with no money taken. It now waits as
+     * PENDING; Order hears the order is COD-confirmed, not that it was paid.
+     */
+    @Test
+    void processPayment_cashOnDeliveryIsPendingUntilCollected() {
+        when(orderLookup.requireOrder(1)).thenReturn(order("CREATED"));
+        when(paymentDao.findByOrderId(1)).thenReturn(Optional.empty());
+        when(paymentDao.save(any(Payment.class))).thenAnswer(i -> {
+            Payment payment = i.getArgument(0);
+            payment.setId(6);
+            return payment;
+        });
+
+        Payment result = paymentService.processPayment(1, Payment.PaymentMethod.COD, OWNER_ID, false);
+
+        assertEquals(Payment.PaymentStatus.PENDING, result.getStatus());
+        verify(orderPaymentEvents).codConfirmed(1, 6);
+        verify(orderPaymentEvents, never()).paymentSucceeded(anyInt(), anyInt());
+    }
+
+    @Test
+    void codCollected_marksTheCashPaymentSucceededOnce() {
+        testPayment.setMethod(Payment.PaymentMethod.COD);
+        testPayment.setStatus(Payment.PaymentStatus.PENDING);
+        when(paymentDao.findByOrderId(1)).thenReturn(Optional.of(testPayment));
+        when(paymentDao.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+        paymentService.codCollected(1);
+        paymentService.codCollected(1);
+
+        assertEquals(Payment.PaymentStatus.SUCCESS, testPayment.getStatus());
+        verify(paymentDao, times(1)).save(testPayment);
+    }
+
     @Test
     void processPayment_shouldThrowWhenOrderNotFound() {
         when(orderLookup.requireOrder(999)).thenThrow(ResourceNotFoundException.of("Order", 999));

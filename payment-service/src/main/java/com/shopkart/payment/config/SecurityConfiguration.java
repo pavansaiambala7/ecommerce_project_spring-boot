@@ -59,8 +59,8 @@ public class SecurityConfiguration {
 				restAuthenticationEntryPoint, restAccessDeniedHandler)
 			.authorizeHttpRequests(requests -> requests
 				.requestMatchers(PUBLIC_PATHS).permitAll()
-				// Payment has no internal endpoints; nothing calls it but people.
-				.requestMatchers("/internal/**").denyAll()
+				// Order, calling as itself: cash collected on delivery.
+				.requestMatchers("/internal/**").hasAuthority(TokenAuthentication.AUTHORITY_INTERNAL)
 				.requestMatchers("/api/payments/refund/**").hasRole("ADMIN")
 				// Everything else needs a signed-in customer; services additionally
 				// enforce per-record ownership.

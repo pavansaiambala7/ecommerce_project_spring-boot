@@ -50,6 +50,17 @@ public class PaymentService {
         payment.setMethod(method);
         payment.setTransactionId(UUID.randomUUID().toString());
 
+        if (method == Payment.PaymentMethod.COD) {
+            // Nothing has been paid yet: the cash changes hands at the door. The
+            // monolith recorded SUCCESS here and the order became PAID with no
+            // money taken. Now the payment waits as PENDING, and Order only
+            // learns the order may ship; delivery tells Payment it was collected.
+            payment.setStatus(Payment.PaymentStatus.PENDING);
+            payment = paymentDao.save(payment);
+            orderPaymentEvents.codConfirmed(orderId, payment.getId());
+            return payment;
+        }
+
         // A real gateway call belongs here. It would throw on failure, which rolls
         // the transaction back; the previous try/catch wrapped two setters that
         // could not throw and set a FAILED status the same transaction discarded.
@@ -101,6 +112,22 @@ public class PaymentService {
         // Order returns the stock if the order still held it, and records REFUNDED.
         orderPaymentEvents.paymentRefunded(orderId, payment.getId());
         return payment;
+    }
+
+    /**
+     * The courier collected the cash: Order says so when the order is DELIVERED.
+     * Idempotent - Order's outbox may deliver this twice - and only a PENDING
+     * cash payment changes.
+     */
+    @Transactional
+    public void codCollected(int orderId) {
+        Payment payment = paymentDao.findByOrderId(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Payment not found for order: " + orderId));
+        if (payment.getMethod() != Payment.PaymentMethod.COD || payment.getStatus() != Payment.PaymentStatus.PENDING) {
+            return;
+        }
+        payment.setStatus(Payment.PaymentStatus.SUCCESS);
+        paymentDao.save(payment);
     }
 
     private void assertVisible(int ownerId, int callerId, boolean callerIsAdmin) {

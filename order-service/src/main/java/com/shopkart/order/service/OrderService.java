@@ -12,6 +12,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.shopkart.common.exception.BusinessRuleException;
 import com.shopkart.common.exception.ResourceNotFoundException;
+import com.shopkart.order.client.PaymentNotifications;
 import com.shopkart.order.client.StockReservations;
 import com.shopkart.order.client.StockReservations.ReservedLine;
 import com.shopkart.order.client.UserDirectory;
@@ -33,9 +34,11 @@ public class OrderService {
     private final UserDirectory userDirectory;
     private final StockReservations stockReservations;
     private final TransactionTemplate transactions;
+    private final PaymentNotifications paymentNotifications;
 
     public OrderService(OrderDao orderDao, UserDirectory userDirectory, StockReservations stockReservations,
-            TransactionTemplate transactions) {
+            TransactionTemplate transactions, PaymentNotifications paymentNotifications) {
+        this.paymentNotifications = paymentNotifications;
         this.orderDao = orderDao;
         this.userDirectory = userDirectory;
         this.stockReservations = stockReservations;
@@ -137,7 +140,8 @@ public class OrderService {
         int expired = 0;
         for (int orderId : unpaid) {
             Boolean done = transactions.execute(status -> orderDao.findWithItemsById(orderId)
-                    .filter(order -> order.getStatus() == Order.OrderStatus.CREATED)
+                    // Cash on delivery is waiting for its courier, not abandoned.
+                    .filter(order -> order.getStatus() == Order.OrderStatus.CREATED && !order.isCodConfirmed())
                     .map(order -> {
                         cancelInternal(order);
                         return true;
@@ -212,7 +216,7 @@ public class OrderService {
         if (current == newStatus) {
             return order;
         }
-        if (!current.canTransitionTo(newStatus)) {
+        if (!order.canMoveTo(newStatus)) {
             throw new BusinessRuleException(
                     "An order cannot move from " + current + " to " + newStatus + ".");
         }
@@ -221,7 +225,34 @@ public class OrderService {
         }
 
         order.setStatus(newStatus);
+        if (newStatus == Order.OrderStatus.DELIVERED && order.isCodConfirmed()) {
+            // The courier took the cash on the doorstep; Payment records it as
+            // collected in the same commit as the delivery, through the outbox.
+            paymentNotifications.codCollected(orderId);
+        }
         return orderDao.save(order);
+    }
+
+    /**
+     * Payment says the shopper chose cash on delivery. The order stays CREATED
+     * - nothing is paid - but may now ship, and is not expired for being unpaid.
+     * Keyed by the order: a repeat, or one arriving after the order shipped, is
+     * a no-op. A cancelled order refuses it.
+     */
+    @Transactional
+    public void recordCodConfirmed(int orderId, int paymentId) {
+        Order order = orderDao.findById(orderId)
+                .orElseThrow(() -> ResourceNotFoundException.of("Order", orderId));
+        if (order.isCodConfirmed()) {
+            return;
+        }
+        if (order.getStatus() != Order.OrderStatus.CREATED) {
+            throw new BusinessRuleException("Order " + orderId + " is " + order.getStatus()
+                    + " and can no longer be paid on delivery.");
+        }
+        order.setCodConfirmed(true);
+        orderDao.save(order);
+        log.info("Order {} confirmed for cash on delivery (payment {})", orderId, paymentId);
     }
 
     @Transactional

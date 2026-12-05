@@ -184,6 +184,21 @@ public class RazorpayPaymentService {
 		log.warn("Payment {} for order {} returned: Order refused it ({})", paymentId, payment.getOrderId(), reason);
 	}
 
+	/**
+	 * Order refused a cash-on-delivery confirmation: the order was cancelled
+	 * first. No money was ever taken, so the payment simply fails.
+	 */
+	@Transactional
+	public void cancelRefusedCashOnDelivery(int paymentId, String reason) {
+		paymentDao.findById(paymentId)
+				.filter(payment -> payment.getStatus() == Payment.PaymentStatus.PENDING)
+				.ifPresent(payment -> {
+					payment.setStatus(Payment.PaymentStatus.FAILED);
+					payment.setFailureReason("The order was no longer open (" + reason + ")");
+					paymentDao.save(payment);
+				});
+	}
+
 	@Transactional
 	public void markFailed(String razorpayOrderId, String reason) {
 		paymentDao.findByRazorpayOrderId(razorpayOrderId).ifPresent(payment -> {
