@@ -26,13 +26,12 @@ class ModuleBoundaryTest {
 
 	private static final List<String> MODULES = List.of("user", "product", "order", "payment");
 
-	// User left the monolith in phase 2 and has its rules no more; it stays in
-	// MODULES so that nothing here may reach back into it.
+	// User (phase 2) and Product (phase 3) have left the monolith and have their
+	// rules no more; they stay in MODULES so that nothing here may reach back
+	// into them.
 
 	// ---------------------------------------------- the rule the plan specifies
 
-	@ArchTest
-	static final ArchRule productUsesNoOtherModelsOrDaos = noOtherModelsOrDaos("product");
 	@ArchTest
 	static final ArchRule orderUsesNoOtherModelsOrDaos = noOtherModelsOrDaos("order");
 	@ArchTest
@@ -40,8 +39,6 @@ class ModuleBoundaryTest {
 
 	// ------------------------------------- broader: nothing of another module
 
-	@ArchTest
-	static final ArchRule productReachesOthersOnlyThroughClients = nothingOfOtherModules("product");
 	@ArchTest
 	static final ArchRule orderReachesOthersOnlyThroughClients = nothingOfOtherModules("order");
 	@ArchTest

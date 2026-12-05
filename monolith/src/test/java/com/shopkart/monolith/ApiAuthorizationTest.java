@@ -27,7 +27,8 @@ import com.shopkart.support.WithMockAppUser;
  * <p>Runs the real filter chain - no {@code addFilters = false} - because the
  * behaviour under test lives in the filters. The user, address and sign-in
  * paths moved to User with their controllers, and their rows of this matrix to
- * User's UserServiceIntegrationTest.
+ * User's UserServiceIntegrationTest; the catalogue rows went to Product's
+ * ApiAuthorizationTest.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -45,20 +46,6 @@ class ApiAuthorizationTest extends PostgresTestBase {
 	// ---------------------------------------------------------------------
 
 	@Test
-	void anonymous_cannotCreateProducts() throws Exception {
-		mockMvc.perform(post("/api/products")
-				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"name\":\"x\",\"price\":\"1.00\",\"categoryId\":1}"))
-				.andExpect(status().isUnauthorized());
-	}
-
-	@Test
-	void anonymous_cannotDeleteProducts() throws Exception {
-		mockMvc.perform(delete("/api/products/1"))
-				.andExpect(status().isUnauthorized());
-	}
-
-	@Test
 	void anonymous_cannotCreateOrders() throws Exception {
 		mockMvc.perform(post("/api/orders")
 				.contentType(MediaType.APPLICATION_JSON)
@@ -73,56 +60,9 @@ class ApiAuthorizationTest extends PostgresTestBase {
 	}
 
 	@Test
-	void anonymous_cannotTriggerReindex() throws Exception {
-		mockMvc.perform(post("/api/search/reindex"))
-				.andExpect(status().isUnauthorized());
-	}
-
-	@Test
-	void anonymous_cannotUseTheChatAssistant() throws Exception {
-		mockMvc.perform(post("/api/chat")
-				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"message\":\"hello\"}"))
-				.andExpect(status().isUnauthorized());
-	}
-
-	@Test
 	void anonymous_cannotReadTheCart() throws Exception {
 		mockMvc.perform(get("/api/cart"))
 				.andExpect(status().isUnauthorized());
-	}
-
-	@Test
-	void anonymous_cannotImportTheCatalogue() throws Exception {
-		mockMvc.perform(post("/api/admin/catalogue/import")
-				.contentType("text/csv")
-				.content("external_id,name,price,category_name\n"))
-				.andExpect(status().isUnauthorized());
-	}
-
-	/**
-	 * The landing page, department menu and typeahead are public, and run real
-	 * SQL here - the suggestion view and department tree from V14 included.
-	 */
-	@Test
-	void anonymous_mayLoadTheLandingPageDepartmentsAndSuggestions() throws Exception {
-		mockMvc.perform(get("/api/storefront/home"))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.success").value(true));
-		mockMvc.perform(get("/api/categories/tree"))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[?(@.name == 'Grocery')].children").exists());
-		mockMvc.perform(get("/api/products/suggest").param("q", "app"))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.data[?(@.text == 'apples')]").exists());
-	}
-
-	/** The catalogue is intentionally public. */
-	@Test
-	void anonymous_mayBrowseProducts() throws Exception {
-		mockMvc.perform(get("/api/products"))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.success").value(true));
 	}
 
 	/**
@@ -132,7 +72,7 @@ class ApiAuthorizationTest extends PostgresTestBase {
 	 */
 	@Test
 	void anInvalidTokenIsIgnoredOnPublicPaths() throws Exception {
-		mockMvc.perform(get("/api/products").header("Authorization", "Bearer not-a-token"))
+		mockMvc.perform(get("/api/payments/razorpay/config").header("Authorization", "Bearer not-a-token"))
 				.andExpect(status().isOk());
 	}
 
@@ -149,15 +89,6 @@ class ApiAuthorizationTest extends PostgresTestBase {
 
 	@Test
 	@WithMockAppUser(id = 2)
-	void user_cannotImportTheCatalogue() throws Exception {
-		mockMvc.perform(post("/api/admin/catalogue/import")
-				.contentType("text/csv")
-				.content("external_id,name,price,category_name\n"))
-				.andExpect(status().isForbidden());
-	}
-
-	@Test
-	@WithMockAppUser(id = 2)
 	void user_cannotCheckOutToAnotherCustomersAddress() throws Exception {
 		mockMvc.perform(post("/api/cart/checkout")
 				.contentType(MediaType.APPLICATION_JSON)
@@ -167,31 +98,8 @@ class ApiAuthorizationTest extends PostgresTestBase {
 
 	@Test
 	@WithMockAppUser(id = 2)
-	void user_cannotCreateProducts() throws Exception {
-		mockMvc.perform(post("/api/products")
-				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"name\":\"x\",\"price\":\"1.00\",\"categoryId\":1,\"quantity\":1,\"weight\":1}"))
-				.andExpect(status().isForbidden());
-	}
-
-	@Test
-	@WithMockAppUser(id = 2)
-	void user_cannotDeleteProducts() throws Exception {
-		mockMvc.perform(delete("/api/products/1"))
-				.andExpect(status().isForbidden());
-	}
-
-	@Test
-	@WithMockAppUser(id = 2)
 	void user_cannotRefundPayments() throws Exception {
 		mockMvc.perform(post("/api/payments/refund/1"))
-				.andExpect(status().isForbidden());
-	}
-
-	@Test
-	@WithMockAppUser(id = 2)
-	void user_cannotTriggerReindex() throws Exception {
-		mockMvc.perform(post("/api/search/reindex"))
 				.andExpect(status().isForbidden());
 	}
 

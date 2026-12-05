@@ -1,7 +1,7 @@
 package com.shopkart.order.service;
 
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -13,9 +13,14 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
+import com.shopkart.common.exception.BusinessRuleException;
+import com.shopkart.monolith.StubCatalogue;
 import com.shopkart.monolith.StubUserDirectory;
 import com.shopkart.order.client.UserDirectory.DeliveryAddress;
 import com.shopkart.order.dto.CartResponse;
+import com.shopkart.order.model.Order;
+import com.shopkart.order.model.OrderItem;
+import com.shopkart.order.model.ShippingAddress;
 import com.shopkart.support.PostgresTestBase;
 
 /**
@@ -32,12 +37,17 @@ import com.shopkart.support.PostgresTestBase;
 class CartIntegrationTest extends PostgresTestBase {
 
 	private final cartService cartService;
+	private final OrderService orderService;
 	private final StubUserDirectory users;
+	private final StubCatalogue catalogue;
 	private final JdbcTemplate jdbc;
 
-	CartIntegrationTest(cartService cartService, StubUserDirectory users, JdbcTemplate jdbc) {
+	CartIntegrationTest(cartService cartService, OrderService orderService, StubUserDirectory users,
+			StubCatalogue catalogue, JdbcTemplate jdbc) {
 		this.cartService = cartService;
+		this.orderService = orderService;
 		this.users = users;
+		this.catalogue = catalogue;
 		this.jdbc = jdbc;
 	}
 
@@ -48,10 +58,9 @@ class CartIntegrationTest extends PostgresTestBase {
 	@BeforeEach
 	void setUp() {
 		customerId = StubUserDirectory.LISA;
-		List<Integer> products = jdbc.queryForList(
-				"SELECT product_id FROM product WHERE quantity > 5 ORDER BY product_id LIMIT 2", Integer.class);
-		firstProductId = products.get(0);
-		secondProductId = products.get(1);
+		catalogue.reset();
+		firstProductId = StubCatalogue.APPLES;
+		secondProductId = StubCatalogue.MANGOES;
 		cartService.clear(customerId);
 	}
 
@@ -117,5 +126,60 @@ class CartIntegrationTest extends PostgresTestBase {
 		cartService.checkout(customerId, addressId);
 
 		assertTrue(productIdsInCart().isEmpty(), "an ordered cart is emptied");
+	}
+
+	/**
+	 * Moved from StorefrontIntegrationTest when the catalogue left: the order
+	 * keeps a copy of the address, so editing the address book afterwards must
+	 * not move the parcel.
+	 */
+	@Test
+	void checkout_shouldFreezeTheAddressOntoTheOrder() {
+		int home = users.addAddress(customerId, new DeliveryAddress("Asha Rao", "9876543210", "42, 5th Cross",
+				"Koramangala", null, "Bengaluru", "Karnataka", "560091"));
+		cartService.addItem(customerId, firstProductId, 1);
+		Order order = cartService.checkout(customerId, home);
+
+		users.replaceAddress(home, new DeliveryAddress("Asha Rao", "9876543210", "Somewhere else entirely",
+				"Koramangala", null, "Bengaluru", "Karnataka", "560091"));
+
+		String shippedTo = jdbc.queryForObject("SELECT ship_line1 FROM orders WHERE id = ?", String.class,
+				order.getId());
+		assertEquals("42, 5th Cross", shippedTo);
+	}
+
+	/**
+	 * Moved from OrderConcurrencyTest, whose stock races went to Product with the
+	 * stock. The order row is written before its stock is reserved, because the
+	 * reservation is keyed by the order id. When the stock cannot be taken the
+	 * whole transaction must roll back, or a short-stock checkout would leave an
+	 * order behind that holds nothing and that the customer never placed.
+	 */
+	@Test
+	void anOrderWhoseStockCannotBeTakenLeavesNoOrderBehind() {
+		catalogue.setStock(firstProductId, 1);
+		int ordersBefore = markerOrders();
+
+		OrderItem wantsFive = new OrderItem(firstProductId, 5);
+		assertThrows(BusinessRuleException.class,
+				() -> orderService.createOrder(customerId, List.of(wantsFive), markerAddress()));
+
+		assertEquals(ordersBefore, markerOrders(), "the order saved before reserving must roll back with it");
+		assertEquals(1, catalogue.stock(firstProductId), "and no stock may be taken");
+	}
+
+	private int markerOrders() {
+		return jdbc.queryForObject("SELECT count(*) FROM orders WHERE ship_pincode = '560091'", Integer.class);
+	}
+
+	private static ShippingAddress markerAddress() {
+		ShippingAddress address = new ShippingAddress();
+		address.setName("Race Tester");
+		address.setPhone("9876543210");
+		address.setLine1("1 Test Street");
+		address.setCity("Bengaluru");
+		address.setState("Karnataka");
+		address.setPincode("560091");
+		return address;
 	}
 }

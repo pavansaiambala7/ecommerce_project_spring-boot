@@ -62,6 +62,23 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
+  product-service:
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: product-service } }
+    environment:
+      SERVER_PORT: "8082"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/product_db
+      SPRING_DATASOURCE_USERNAME: product_svc
+      SPRING_DATASOURCE_PASSWORD: ${PRODUCT_DB_PASSWORD:-product_dev}
+      USER_SERVICE_URI: http://user-service:8081
+      # The assistant asks Order about a shopper's order, with the shopper's token.
+      ORDER_SERVICE_URI: http://monolith:8080
+      REDIS_HOST: redis
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      user-service: { condition: service_healthy }
+
   monolith:
     build: { context: ., dockerfile: Dockerfile, args: { MODULE: monolith } }
     environment:
@@ -69,17 +86,19 @@ services:
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       USER_SERVICE_URI: http://user-service:8081
+      PRODUCT_SERVICE_URI: http://product-service:8082
       SERVICE_CLIENT_ID: monolith
       SERVICE_CLIENT_SECRET: *monolith-secret
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     depends_on:
       postgres: { condition: service_healthy }
       user-service: { condition: service_healthy }
+      product-service: { condition: service_healthy }
 
   gateway:
     build: { context: ., dockerfile: Dockerfile, args: { MODULE: gateway } }
     environment:
       USER_SERVICE_URI: http://user-service:8081
+      PRODUCT_SERVICE_URI: http://product-service:8082
       MONOLITH_URI: http://monolith:8080
       REDIS_HOST: redis
       # nginx overwrites X-Forwarded-For with the real client address, so the
@@ -91,6 +110,7 @@ services:
     depends_on:
       redis: { condition: service_healthy }
       user-service: { condition: service_healthy }
+      product-service: { condition: service_healthy }
       monolith: { condition: service_healthy }
 
   nginx:

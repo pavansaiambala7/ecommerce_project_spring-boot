@@ -30,6 +30,7 @@ import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.output.Response;
+import dev.langchain4j.store.memory.chat.InMemoryChatMemoryStore;
 
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -53,7 +54,8 @@ class CustomerSupportAgentTest {
         // Constructed explicitly rather than with @InjectMocks: the cache bounds
         // are @Value constructor parameters, and Mockito would inject 0 for them,
         // producing a zero-capacity session cache.
-        customerSupportAgent = new CustomerSupportAgent(chatModel, catalogueSearchService, orderLookup, 100, 60);
+        customerSupportAgent = new CustomerSupportAgent(chatModel, catalogueSearchService, orderLookup,
+                new InMemoryChatMemoryStore());
         when(catalogueSearchService.search(any())).thenReturn(new CatalogueSearchService.Page(List.of(), 0, 0, 6));
     }
 

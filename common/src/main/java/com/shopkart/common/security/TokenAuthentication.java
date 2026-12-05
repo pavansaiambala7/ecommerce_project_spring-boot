@@ -7,7 +7,6 @@ import java.util.Set;
 
 import org.springframework.core.convert.converter.Converter;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -69,8 +68,8 @@ public final class TokenAuthentication {
 		};
 	}
 
-	public static UsernamePasswordAuthenticationToken authenticated(Object principal, Jwt jwt,
+	public static VerifiedTokenAuthentication authenticated(Object principal, Jwt jwt,
 			Collection<? extends GrantedAuthority> authorities) {
-		return UsernamePasswordAuthenticationToken.authenticated(principal, jwt, authorities);
+		return new VerifiedTokenAuthentication(principal, jwt, authorities);
 	}
 }

@@ -7,6 +7,9 @@ import org.slf4j.MDC;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.client.ClientHttpRequestInterceptor;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.support.RestClientAdapter;
 import org.springframework.web.service.invoker.HttpServiceProxyFactory;
@@ -59,6 +62,36 @@ public class ServiceRestClients {
 	/** An {@code @HttpExchange} interface backed by {@link #serviceClient(String)}. */
 	public <T> T serviceApi(String baseUrl, Class<T> api) {
 		return HttpServiceProxyFactory.builderFor(RestClientAdapter.create(serviceClient(baseUrl)))
+				.build()
+				.createClient(api);
+	}
+
+	/**
+	 * A client that calls {@code baseUrl} as the user whose request is being
+	 * served, by passing on the token that user sent. For the few calls where the
+	 * provider must apply its own per-user checks rather than trust this service.
+	 * A call made outside a user's request has no token to pass on, and is refused
+	 * here rather than silently sent anonymously.
+	 */
+	public static RestClient onBehalfOfCaller(RestClient.Builder builder, String baseUrl) {
+		return builder.clone()
+				.baseUrl(baseUrl)
+				.requestFactory(requestFactory())
+				.requestInterceptor(requestId())
+				.requestInterceptor((request, body, execution) -> {
+					Authentication caller = SecurityContextHolder.getContext().getAuthentication();
+					if (caller == null || !(caller.getCredentials() instanceof Jwt token)) {
+						throw new IllegalStateException("No caller token to pass on to " + request.getURI());
+					}
+					request.getHeaders().setBearerAuth(token.getTokenValue());
+					return execution.execute(request, body);
+				})
+				.build();
+	}
+
+	/** An {@code @HttpExchange} interface backed by {@link #onBehalfOfCaller}. */
+	public static <T> T onBehalfOfCallerApi(RestClient.Builder builder, String baseUrl, Class<T> api) {
+		return HttpServiceProxyFactory.builderFor(RestClientAdapter.create(onBehalfOfCaller(builder, baseUrl)))
 				.build()
 				.createClient(api);
 	}

@@ -80,6 +80,16 @@ public class CommonAutoConfiguration {
 		ServiceRestClients serviceRestClients(RestClient.Builder builder, ServiceTokenProvider tokens) {
 			return new ServiceRestClients(builder, tokens::token);
 		}
+	}
+
+	/**
+	 * Retries and circuit breakers, for every service that calls another -
+	 * including one that only passes its caller's token on and so has no client
+	 * secret of its own.
+	 */
+	@Configuration(proxyBeanMethods = false)
+	@ConditionalOnClass(name = "io.github.resilience4j.circuitbreaker.CircuitBreaker")
+	static class Resilience {
 
 		@Bean
 		@ConditionalOnMissingBean

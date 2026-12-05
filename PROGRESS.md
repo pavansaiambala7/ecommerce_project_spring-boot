@@ -168,3 +168,62 @@
 **Open questions**
 - None blocking. MIGRATION_NOTES 15-22 record this phase's decisions, notably rate limits keyed
   by user id when signed in (the prompt) rather than by address only (the monolith).
+
+## 2026-12-05 — Phase 3: Product extracted
+
+**Done**
+- `product-service` (port 8082, `product_db` with pgvector and pg_trgm): catalogue, departments,
+  CSV import, embedding job, hybrid search, suggestions, storefront, stock reservations and the
+  shopping assistant, moved with `git mv`.
+- Internal API: `GET /internal/products?ids=`, `POST /internal/reservations` (all lines or none;
+  404 unknown product, 409 short stock; keyed by order id, so a retry answers with the first
+  result) and `POST /internal/reservations/{id}/release` (idempotent).
+- Order's `ProductCatalog` and `StockReservations` are one REST client; every call is retryable
+  because reserve and release are keyed. A short-stock 409 comes back as the same
+  `BusinessRuleException`, never retried.
+- The assistant's conversations live in Redis (an hour after the last turn, as before); it asks
+  Order's new `GET /internal/orders/{id}` with the shopper's own token, and Order shows a shopper
+  only their own orders (404 otherwise), a service any order.
+- `product_db` drops the unmapped `product.customer_id`. The monolith's schema no longer creates
+  the catalogue tables; its cross-table backfills moved to `scripts/migrate/legacy-upgrade.sql`.
+- `scripts/migrate-data.sh`: refuses to run without `CONFIRM=replace`; brings the monolith's
+  database to the boundary shape, then copies each service's tables column by column (generated
+  columns recomputed by the target, columns only the source has left behind), moves every serial
+  sequence past the copied ids and refreshes the suggestion view.
+- `scripts/search-snapshot.sh`: twenty fixed queries against `/api/search` and
+  `/api/products/search`, printed as id lists for diffing.
+
+**Tests moved or rewritten, and why** (none deleted or skipped)
+- All of Product's tests moved with it. `StorefrontIntegrationTest` moved too, less its checkout
+  case, which is Order's and went to Order's `CartIntegrationTest` unchanged in substance.
+- `OrderConcurrencyTest` became Product's `ReservationConcurrencyTest`: the same three races, now
+  over HTTP against the reservation endpoint as Order calls it, with twenty contenders, plus a
+  reservation retried twenty times at once taking the stock once. Its rollback case stayed with
+  Order.
+- The catalogue rows of the authorization matrix moved to Product's `ApiAuthorizationTest`.
+- Order's integration tests use `StubCatalogue` (Product's reservation rules, in memory); the REST
+  client is tested against WireMock (`RestProductCatalogTest`), Product's side by
+  `InternalProductApiTest`.
+- `CustomerSupportAgentTest` passes an in-memory memory store instead of cache sizes.
+
+**Checks**
+- `mvn verify`: **317 tests, 0 failures** - common 21, user-service 55, product-service 98,
+  monolith 132, gateway 11.
+- Reservation concurrency: twenty simultaneous reservations for the last five units sell exactly
+  five, refuse fifteen, and leave stock at zero; the one-unit and mixed-quantity races hold too.
+- Search: after copying the 50,000-row catalogue into `product_db` with `migrate-data.sh`, the
+  twenty fixed queries return **identical ids in identical order** on both endpoints (40 result
+  lines diffed against the monolith's baseline).
+- 50k import into Product through the gateway: 50,000 rows read, 38,636 updated, 11,364 skipped
+  for unknown departments - the monolith's numbers.
+- End to end through the gateway: cart priced live, checkout reserves (146 → 144, RESERVED),
+  over-buying is refused with the monolith's message, cancel releases (→ 146, RELEASED), and the
+  assistant's question about an order reaches Order with the shopper's token.
+
+**Fixed along the way**
+- The shopper's token was erased by Spring Security after authentication, so the assistant could
+  not pass it on (MIGRATION_NOTES 26). Found by the end-to-end check; now covered by a
+  filter-chain test.
+
+**Open questions**
+- None blocking.

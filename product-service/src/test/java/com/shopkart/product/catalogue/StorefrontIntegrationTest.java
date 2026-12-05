@@ -1,8 +1,4 @@
-package com.shopkart.monolith;
-
-import com.shopkart.product.catalogue.CatalogueImportService;
-import com.shopkart.product.catalogue.StorefrontService;
-import com.shopkart.product.catalogue.SuggestionService;
+package com.shopkart.product.catalogue;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -29,15 +25,13 @@ import com.shopkart.product.dto.ProductResponse;
 import com.shopkart.product.dto.StorefrontHomeResponse;
 import com.shopkart.product.dto.SuggestionResponse;
 import com.shopkart.common.exception.BusinessRuleException;
-import com.shopkart.order.client.UserDirectory.DeliveryAddress;
-import com.shopkart.order.model.Order;
-import com.shopkart.order.service.cartService;
 import com.shopkart.support.PostgresTestBase;
 
 /**
  * The storefront features that live mostly in SQL - the V14 schema, COPY
  * import, the suggestion view, department subtrees, discount ordering and the
- * order address snapshot - exercised against real PostgreSQL with pgvector.
+ * order address snapshot - exercised against real PostgreSQL with pgvector. The
+ * address snapshot, an Order concern, stayed with Order's CartIntegrationTest.
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -50,27 +44,20 @@ class StorefrontIntegrationTest extends PostgresTestBase {
 	private final SuggestionService suggestionService;
 	private final CatalogueSearchService searchService;
 	private final StorefrontService storefrontService;
-	private final StubUserDirectory users;
-	private final cartService cartService;
 	private final JdbcTemplate jdbc;
 
 	StorefrontIntegrationTest(CatalogueImportService importService, SuggestionService suggestionService,
 			CatalogueSearchService searchService, StorefrontService storefrontService,
-			StubUserDirectory users, cartService cartService, JdbcTemplate jdbc) {
+			JdbcTemplate jdbc) {
 		this.importService = importService;
 		this.suggestionService = suggestionService;
 		this.searchService = searchService;
 		this.storefrontService = storefrontService;
-		this.users = users;
-		this.cartService = cartService;
 		this.jdbc = jdbc;
 	}
 
 	@AfterEach
 	void cleanUp() {
-		jdbc.update("DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE ship_pincode = '560034')");
-		jdbc.update("DELETE FROM orders WHERE ship_pincode = '560034'");
-		jdbc.update("DELETE FROM cart_product WHERE product_id IN (SELECT product_id FROM product WHERE external_id LIKE 'it-%')");
 		jdbc.update("DELETE FROM product WHERE external_id LIKE 'it-%'");
 		suggestionService.refresh();
 		storefrontService.evict();
@@ -224,27 +211,5 @@ class StorefrontIntegrationTest extends PostgresTestBase {
 		assertEquals("Up to " + best + "% off", grocery.headline());
 		assertEquals(4, grocery.products().size());
 		assertTrue(home.deals().stream().allMatch(p -> p.getDiscountPercent() >= 10 && p.isInStock()));
-	}
-
-	private static DeliveryAddress address(String name, String line1) {
-		return new DeliveryAddress(name, "9876543210", line1, "Koramangala", null, "Bengaluru", "Karnataka",
-				"560034");
-	}
-
-	@Test
-	void checkout_shouldFreezeTheAddressOntoTheOrder() throws Exception {
-		importService.importCsv(csv(fashionRows()));
-		int owner = StubUserDirectory.LISA;
-		int productId = jdbc.queryForObject("SELECT product_id FROM product WHERE external_id = 'it-3'", Integer.class);
-
-		int home = users.addAddress(owner, address("Asha Rao", "42, 5th Cross"));
-		cartService.addItem(owner, productId, 1);
-		Order order = cartService.checkout(owner, home);
-
-		// Editing the address book afterwards must not move the parcel.
-		users.replaceAddress(home, address("Asha Rao", "Somewhere else entirely"));
-
-		String shippedTo = jdbc.queryForObject("SELECT ship_line1 FROM orders WHERE id = ?", String.class, order.getId());
-		assertEquals("42, 5th Cross", shippedTo);
 	}
 }

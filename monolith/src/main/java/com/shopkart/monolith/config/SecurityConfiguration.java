@@ -25,7 +25,8 @@ import com.shopkart.common.security.TokenAuthentication;
 /**
  * The monolith no longer signs anyone in: User issues the tokens, and this
  * verifies them against User's published keys. The authorization rules are the
- * monolith's, less the user paths that moved to User with their controllers.
+ * monolith's, less the user and catalogue paths that moved out with their
+ * controllers.
  */
 @Configuration
 @EnableWebSecurity
@@ -33,23 +34,10 @@ import com.shopkart.common.security.TokenAuthentication;
 public class SecurityConfiguration {
 
 	/**
-	 * Public: read-only catalogue access, the payment webhook and config. A token
-	 * sent here is not read, so an expired one cannot turn browsing into a 401.
+	 * Public: the payment webhook and config. A token sent here is not read, so an
+	 * expired one cannot turn a public call into a 401.
 	 */
 	static final RequestMatcher PUBLIC_PATHS = new OrRequestMatcher(
-			antMatcher(HttpMethod.GET, "/api/products"),
-			antMatcher(HttpMethod.GET, "/api/products/paged"),
-			antMatcher(HttpMethod.GET, "/api/products/*"),
-			// Browsing the catalogue and its departments is public: a shopper
-			// has to be able to see what is for sale before deciding to create
-			// an account.
-			antMatcher(HttpMethod.GET, "/api/products/search"),
-			antMatcher(HttpMethod.GET, "/api/products/facets"),
-			antMatcher(HttpMethod.GET, "/api/products/suggest"),
-			antMatcher(HttpMethod.GET, "/api/categories"),
-			antMatcher(HttpMethod.GET, "/api/categories/tree"),
-			antMatcher(HttpMethod.GET, "/api/storefront/home"),
-			antMatcher(HttpMethod.GET, "/api/search"),
 			// Razorpay posts webhooks server-to-server and holds no JWT, so this
 			// path cannot require one. It is not unprotected: the handler rejects
 			// anything without a valid HMAC signature over the raw body, computed
@@ -97,15 +85,16 @@ public class SecurityConfiguration {
 			.authorizeHttpRequests(requests -> requests
 				.requestMatchers(PUBLIC_PATHS).permitAll()
 
+				// An order's headline facts: Product's assistant asks with the
+				// shopper's own token, and the controller shows a shopper only
+				// their own orders (MIGRATION_NOTES 4).
+				.requestMatchers(HttpMethod.GET, "/internal/orders/*")
+					.hasAnyAuthority(TokenAuthentication.AUTHORITY_INTERNAL, TokenAuthentication.ROLE_USER)
+
 				// Other services, calling as themselves.
 				.requestMatchers("/internal/**").hasAuthority(TokenAuthentication.AUTHORITY_INTERNAL)
 
-				// Administrative: catalogue mutation, reindexing, refunds.
-				.requestMatchers(HttpMethod.POST, "/api/products").hasRole("ADMIN")
-				.requestMatchers(HttpMethod.PUT, "/api/products/*").hasRole("ADMIN")
-				.requestMatchers(HttpMethod.DELETE, "/api/products/*").hasRole("ADMIN")
-				.requestMatchers("/api/search/reindex").hasRole("ADMIN")
-				.requestMatchers("/api/admin/**").hasRole("ADMIN")
+				// Administrative: refunds.
 				.requestMatchers("/api/payments/refund/**").hasRole("ADMIN")
 
 				// Everything else requires a signed-in customer; services

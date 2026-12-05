@@ -2,7 +2,6 @@ package com.shopkart.product.ai;
 
 import java.math.BigDecimal;
 import java.text.NumberFormat;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -12,11 +11,8 @@ import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
 import com.shopkart.product.dto.CatalogueQuery;
 import com.shopkart.product.dto.ProductResponse;
 import com.shopkart.product.client.OrderLookup;
@@ -29,6 +25,7 @@ import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.memory.ChatMemory;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.chat.ChatLanguageModel;
+import dev.langchain4j.store.memory.chat.ChatMemoryStore;
 
 /**
  * The shop's support assistant: retrieval over the catalogue and the caller's
@@ -100,24 +97,22 @@ public class CustomerSupportAgent {
     private final OrderLookup orderLookup;
 
     /**
-     * Bounded per-session memory. This was an unbounded {@code ConcurrentHashMap}
-     * keyed by a caller-supplied session id, so anyone could grow it without limit
-     * by sending a fresh random id on every request.
+     * Per-session memory, in Redis so it outlives a restart and is shared by
+     * every instance. It began as an unbounded {@code ConcurrentHashMap} keyed by
+     * a caller-supplied session id, so anyone could grow it without limit by
+     * sending a fresh random id on every request; each session now expires and
+     * Redis caps the total.
      */
-    private final Cache<String, ChatMemory> sessionMemories;
+    private final ChatMemoryStore memoryStore;
 
     public CustomerSupportAgent(ChatLanguageModel chatModel,
                                 CatalogueSearchService catalogueSearchService,
                                 OrderLookup orderLookup,
-                                @Value("${app.chat.max-sessions:10000}") long maxSessions,
-                                @Value("${app.chat.session-ttl-minutes:60}") long sessionTtlMinutes) {
+                                ChatMemoryStore memoryStore) {
         this.chatModel = chatModel;
         this.catalogueSearchService = catalogueSearchService;
         this.orderLookup = orderLookup;
-        this.sessionMemories = Caffeine.newBuilder()
-                .maximumSize(maxSessions)
-                .expireAfterAccess(Duration.ofMinutes(sessionTtlMinutes))
-                .build();
+        this.memoryStore = memoryStore;
     }
 
     /**
@@ -128,8 +123,11 @@ public class CustomerSupportAgent {
         String message = sanitise(userMessage);
         log.info("Chat session '{}': received {} chars", sessionId, message.length());
 
-        ChatMemory memory = sessionMemories.get(sessionId,
-                id -> MessageWindowChatMemory.withMaxMessages(MEMORY_WINDOW_SIZE));
+        ChatMemory memory = MessageWindowChatMemory.builder()
+                .id(sessionId)
+                .maxMessages(MEMORY_WINDOW_SIZE)
+                .chatMemoryStore(memoryStore)
+                .build();
 
         List<ProductResponse> products = findProducts(message);
         String context = buildContext(message, products, requestingUserId);
@@ -183,7 +181,7 @@ public class CustomerSupportAgent {
     }
 
     public void clearSession(String sessionId) {
-        sessionMemories.invalidate(sessionId);
+        memoryStore.deleteMessages(sessionId);
         log.info("Cleared chat session: {}", sessionId);
     }
 

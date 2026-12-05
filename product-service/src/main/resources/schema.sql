@@ -1,0 +1,147 @@
+-- Product's database: departments, products, search suggestions and stock
+-- reservations.
+--
+-- The same tables as the monolith's (whose schema.sql was derived from the
+-- applied Flyway migrations), less product.customer_id: products have had no
+-- owner since the boundaries were drawn, and the column was never read.
+-- Idempotent: runs on every start, before Hibernate validates the entities.
+
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+CREATE TABLE IF NOT EXISTS category (
+    category_id serial PRIMARY KEY,
+    name        varchar(255),
+    parent_id   integer REFERENCES category (category_id),
+    sort_order  integer NOT NULL DEFAULT 1000,
+    featured    boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS idx_category_parent ON category (parent_id);
+
+CREATE TABLE IF NOT EXISTS product (
+    product_id   serial PRIMARY KEY,
+    description  text,
+    image        varchar(255),
+    name         varchar(255),
+    price        numeric(12, 2) NOT NULL DEFAULT 0,
+    quantity     integer,
+    weight       integer,
+    category_id  integer REFERENCES category (category_id),
+    embedding    vector(768),
+    brand        varchar(120),
+    rating       numeric(2, 1),
+    rating_count integer DEFAULT 0,
+    external_id  varchar(64),
+    search_vector tsvector GENERATED ALWAYS AS (
+        setweight(to_tsvector('english', coalesce(name, '')), 'A')
+        || setweight(to_tsvector('english', coalesce(brand, '')), 'B')
+        || setweight(to_tsvector('english', coalesce(description, '')), 'C')) STORED,
+    mrp          numeric(12, 2),
+    discount_percent smallint GENERATED ALWAYS AS (
+        CASE WHEN mrp IS NOT NULL AND mrp > 0 AND mrp > price
+             THEN round((mrp - price) * 100 / mrp)::smallint
+             ELSE 0::smallint END) STORED,
+    CONSTRAINT chk_product_mrp_not_below_price CHECK (mrp IS NULL OR mrp >= price),
+    CONSTRAINT chk_product_price_non_negative CHECK (price >= 0),
+    CONSTRAINT chk_product_quantity_non_negative CHECK (quantity IS NULL OR quantity >= 0),
+    CONSTRAINT chk_product_rating_count_non_negative CHECK (rating_count IS NULL OR rating_count >= 0),
+    CONSTRAINT chk_product_rating_range CHECK (rating IS NULL OR (rating >= 0 AND rating <= 5))
+);
+CREATE INDEX IF NOT EXISTS idx_product_category ON product (category_id);
+CREATE INDEX IF NOT EXISTS idx_product_category_discount ON product (category_id, discount_percent DESC);
+CREATE INDEX IF NOT EXISTS idx_product_category_price ON product (category_id, price);
+CREATE INDEX IF NOT EXISTS idx_product_embedding_hnsw ON product USING hnsw (embedding vector_cosine_ops)
+    WITH (m = 16, ef_construction = 128);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_product_external_id ON product (external_id);
+CREATE INDEX IF NOT EXISTS idx_product_name_trgm ON product USING gin (name gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_product_price ON product (price);
+CREATE INDEX IF NOT EXISTS idx_product_search_vector ON product USING gin (search_vector);
+
+-- Search-box suggestions. Created WITH DATA, not WITH NO DATA as the migrations
+-- left it: SuggestionService refreshes it CONCURRENTLY, which fails on a view
+-- that has never been populated, and its first scheduled run is fifteen minutes
+-- after start. A migration used to do that first refresh; data.sql does it now.
+CREATE MATERIALIZED VIEW IF NOT EXISTS search_term AS
+ WITH source AS (
+         SELECT p.product_id,
+            TRIM(BOTH FROM split_part(regexp_replace((p.name)::text, ' by [^(]+'::text, ' '::text), '('::text, 1)) AS title
+           FROM public.product p
+        ), words AS (
+         SELECT w.w AS term,
+            'word'::text AS kind,
+            0 AS category_id,
+            (count(DISTINCT s.product_id))::integer AS hits
+           FROM source s,
+            LATERAL regexp_split_to_table(lower(s.title), '[^[:alnum:]]+'::text) w(w)
+          WHERE ((length(w.w) >= 3) AND (w.w !~ '^[0-9]'::text) AND (w.w <> ALL (ARRAY['and'::text, 'for'::text, 'the'::text, 'with'::text, 'set'::text, 'pack'::text, 'pcs'::text, 'from'::text, 'new'::text])))
+          GROUP BY w.w
+        ), phrases AS (
+         SELECT v.phrase AS term,
+            'phrase'::text AS kind,
+            0 AS category_id,
+            (count(DISTINCT s.product_id))::integer AS hits
+           FROM ((source s
+             CROSS JOIN LATERAL ( SELECT regexp_split_to_array(lower(s.title), '\s+'::text) AS parts) t)
+             CROSS JOIN LATERAL ( VALUES (array_to_string(t.parts[1:2], ' '::text)), (array_to_string(t.parts[1:3], ' '::text))) v(phrase))
+          WHERE ((array_length(t.parts, 1) >= 2) AND (v.phrase !~ '\m(black|white|blue|grey|gray|red|green|pink|beige|navy|tan|olive|silver|gold|maroon|charcoal|peach|lavender|teal|brown|yellow|orange|coral|nude|berry|natural|sunburst|wenge|terracotta|assorted|steel|multicolour|midnight|starlight|platinum)\M'::text))
+          GROUP BY v.phrase
+        ), brands AS (
+         SELECT lower((product.brand)::text) AS term,
+            'brand'::text AS kind,
+            0 AS category_id,
+            (count(*))::integer AS hits
+           FROM public.product
+          WHERE ((product.brand IS NOT NULL) AND ((product.brand)::text <> ''::text))
+          GROUP BY (lower((product.brand)::text))
+        ), departments AS (
+         SELECT lower((c.name)::text) AS term,
+            'category'::text AS kind,
+            min(c.category_id) AS category_id,
+            (max(( SELECT count(*) AS count
+                   FROM public.product p
+                  WHERE ((p.category_id = c.category_id) OR (p.category_id IN ( SELECT ch.category_id
+                           FROM public.category ch
+                          WHERE (ch.parent_id = c.category_id)))))))::integer AS hits
+           FROM public.category c
+          GROUP BY (lower((c.name)::text))
+        )
+ SELECT words.term,
+    words.kind,
+    words.category_id,
+    words.hits
+   FROM words
+UNION ALL
+ SELECT phrases.term,
+    phrases.kind,
+    phrases.category_id,
+    phrases.hits
+   FROM phrases
+UNION ALL
+ SELECT brands.term,
+    brands.kind,
+    brands.category_id,
+    brands.hits
+   FROM brands
+UNION ALL
+ SELECT departments.term,
+    departments.kind,
+    departments.category_id,
+    departments.hits
+   FROM departments
+  WITH DATA;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_search_term ON search_term (term, kind, category_id);
+CREATE INDEX IF NOT EXISTS idx_search_term_prefix ON search_term (term text_pattern_ops);
+CREATE INDEX IF NOT EXISTS idx_search_term_trgm ON search_term USING gin (term gin_trgm_ops);
+
+-- Stock taken for an order, by Product on Order's behalf. The reservation id is
+-- the order id. items records exactly what was taken - product, quantity, and the
+-- price, name and photo at that moment - so a release returns precisely that,
+-- and a retried reservation can be answered with the first result.
+CREATE TABLE IF NOT EXISTS stock_reservation (
+    reservation_id integer PRIMARY KEY,
+    status         varchar(16) NOT NULL,
+    items          jsonb NOT NULL,
+    created_at     timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    released_at    timestamp,
+    CONSTRAINT chk_reservation_status CHECK (status IN ('RESERVED', 'RELEASED'))
+);

@@ -267,3 +267,33 @@ Each already has a covering index except `order_items.product_id`, which gets
     `refresh_tokens` or `address`, and does not drop them either: an existing database keeps them
     until `scripts/migrate-data.sh` (phase 6) has copied them into `user_db`. `rate_limit_bucket`
     is likewise no longer created.
+
+## 9. Found while extracting Product (phase 3)
+
+23. **The monolith's upgrade backfills had to leave its schema.sql.** Two of them read or wrote
+    Product's tables (order-line name/photo from `product`, reservations for orders that predate
+    them). With `product` gone from the monolith's schema they would fail on a fresh database, so
+    the whole boundary upgrade moved to `scripts/migrate/legacy-upgrade.sql`, which
+    `scripts/migrate-data.sh` runs against the monolith's database before copying. The services'
+    schema files describe only their own tables.
+
+24. **`product.customer_id` is not carried into `product_db`.** It has been unmapped since phase 1
+    and was never set by anything still running. The copy takes the columns both sides have, so
+    an old database's values are simply left behind.
+
+25. **Chat memory moved to Redis, and the session cap became Redis's memory cap.** The Caffeine
+    cache held at most 10,000 sessions, each forgotten an hour after last use. Redis keeps the
+    hour (a TTL renewed on every turn); the count cap is replaced by `maxmemory` with
+    `volatile-ttl` eviction. If Redis is down the assistant answers without history instead of
+    failing.
+
+26. **A shopper's token did not survive authentication.** The verified token was kept as the
+    credentials of a `UsernamePasswordAuthenticationToken`, and Spring Security erases those once
+    authentication succeeds, so the assistant had nothing to pass on to Order. Found by the
+    end-to-end check, not the tests (which set the security context by hand). The caller is now a
+    `VerifiedTokenAuthentication`, which keeps the token; a filter-chain test covers it.
+
+27. **The stock races moved with the stock.** `OrderConcurrencyTest` raced `createOrder`; Order no
+    longer touches product rows, so the races now run against `POST /internal/reservations` over
+    HTTP, as Order calls it (`ReservationConcurrencyTest`). The one Order-side guarantee - a refused
+    reservation rolls the order back - stayed in Order's tests.
