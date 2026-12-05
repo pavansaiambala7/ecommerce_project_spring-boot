@@ -4,8 +4,8 @@ Date: 2026-12-06. Status: accepted.
 
 ## Context
 
-In the monolith, checkout was one transaction: save the order, lock the product rows, check and
-decrement stock, commit. After the split, the stock lives in Product's database, so checkout
+With one database, checkout would be one transaction: save the order, lock the product rows,
+check and decrement stock, commit. Here the stock lives in Product's database, so checkout
 includes an HTTP call. Keeping one Order transaction open across that call would hold a
 connection and the order's row lock for as long as Product takes - seconds, under an outage - and
 a crash in between would leave nobody knowing whether stock was taken.

@@ -71,7 +71,7 @@ public class SecurityConfiguration {
 
 				// An order's headline facts: Product's assistant asks with the
 				// shopper's own token, and the controller shows a shopper only
-				// their own orders (docs/migration/MIGRATION_NOTES.md, note 4).
+				// their own orders.
 				.requestMatchers(HttpMethod.GET, "/internal/orders/*")
 					.hasAnyAuthority(TokenAuthentication.AUTHORITY_INTERNAL, TokenAuthentication.ROLE_USER)
 

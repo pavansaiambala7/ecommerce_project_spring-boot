@@ -7,8 +7,7 @@ storefront.
 Each part of the shop has its own database, its own image and its own failure boundary: a slow
 embedding job or a Gemini outage cannot exhaust the connection pool that checkout needs, the
 catalogue can be scaled on its own, and every boundary between the parts is an explicit, tested
-HTTP contract. (The earlier single-application version is kept only as the git tag
-`monolith-final`.)
+HTTP contract.
 
 ## Repository layout
 
@@ -23,8 +22,8 @@ common/            code every service shares (a library, not a service)
 nginx/             the SPA's web server and the proxy to the gateway
 infra/             PostgreSQL first-start script (one database and login per service)
 deploy/            AWS: bootstrap, deploy with readiness gate, backups
-scripts/           end-to-end check, search snapshot, one-off data migration
-docs/              architecture decisions (adr/) and the migration record (migration/)
+scripts/           end-to-end check of a running stack
+docs/adr/          architecture decisions
 ```
 
 Every service folder is self-contained: its own build, image, schema and tests. They share only
@@ -130,16 +129,14 @@ its table fails startup, and Testcontainers runs the same files.
 The trade-off: there is no version history of schema changes, and changing a column of a live
 table means writing an idempotent `ALTER ... IF NOT EXISTS` by hand into `schema.sql`. For four
 small schemas owned by one team that is simpler than versioned migrations per service
-([ADR 3](docs/adr/0003-schema-sql-instead-of-flyway.md)). Moving the monolith's data into the
-service databases is a one-off: `scripts/migrate-data.sh`.
+([ADR 3](docs/adr/0003-schema-sql-instead-of-flyway.md)).
 
 ## Deploy
 
 GitHub Actions tests only the modules a change touches, then on `main` builds six images, pushes
 them to ECR and deploys to one EC2 instance through Systems Manager, gated on every service's
-readiness with automatic rollback. **The platform needs a t3.medium (4 GB)**: the t3.small
-(2 GB) the single application ran on cannot hold five JVMs plus PostgreSQL and Redis. Setup and
-the cut-over from the monolith: [deploy/README.md](deploy/README.md).
+readiness with automatic rollback. **The platform needs a t3.medium (4 GB)**: a t3.small
+(2 GB) cannot hold five JVMs plus PostgreSQL and Redis. Setup: [deploy/README.md](deploy/README.md).
 
 ## Known limitations
 
@@ -152,15 +149,8 @@ the cut-over from the monolith: [deploy/README.md](deploy/README.md).
 - Refunds of cash-on-delivery orders are recorded, not made: someone hands the cash back.
 - The outbox relay holds its database transaction while it posts a batch (at most twenty
   messages, two seconds each); fine at this volume, worth revisiting under load.
-- The six bugs carried over from the monolith are fixed: a payment for an order cancelled
-  meanwhile is refunded; unpaid orders expire after 30 minutes and return their stock; an admin
-  refund goes through Razorpay; the refund webhook tells Order; cash on delivery is paid on
-  delivery; and the admin account exists only with a configured password.
 
 ## More
 
-- [docs/migration/MIGRATION_NOTES.md](docs/migration/MIGRATION_NOTES.md): where every class and
-  table went in the split, and every place the code disagreed with the plan.
-- [docs/migration/PROGRESS.md](docs/migration/PROGRESS.md): what each phase of the split did, its
-  test counts and checks.
+- [docs/adr/](docs/adr/): the architecture decisions and why they were made.
 - [ROADMAP.md](ROADMAP.md): what comes next.

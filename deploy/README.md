@@ -18,7 +18,7 @@ provider, and the instance reads its secrets from SSM Parameter Store through it
 ## Instance size
 
 **t3.medium (4 GB).** Five JVMs at `-Xmx256m` (about 350 MB each resident), PostgreSQL and Redis do
-not fit in the 2 GB of the t3.small the single application ran on.
+not fit in the 2 GB of a t3.small.
 
 ## One-time setup
 
@@ -55,33 +55,20 @@ Then add the role's ARN as the `AWS_ROLE_ARN` repository secret.
 
 `deploy/fetch-secrets.sh` writes them into `/opt/ecommerce/deploy/.env` (mode 600) on every deploy.
 
-## Cutting over from the single application
+## Reusing an existing PostgreSQL volume
 
-The live host still has the monolith's PostgreSQL volume. To keep its data:
+To start on a volume that already exists on the host instead of a fresh one, write its name once:
 
-1. Resize the instance to t3.medium.
-2. On the host, record the volume's name so the new stack mounts it instead of a fresh one:
-   ```bash
-   docker volume ls          # the monolith's is typically deploy_pgdata
-   echo deploy_pgdata | sudo tee /opt/ecommerce/deploy/.pgdata_volume
-   ```
-3. Merge to `main`. `deploy.sh` notices the per-service databases are missing on that volume and
-   creates them (`infra/postgres-init.sh`); the services then create their tables.
-4. Copy the data, once, before announcing the switch:
-   ```bash
-   cd /opt/ecommerce/deploy
-   CONFIRM=replace PSQL="docker compose -f docker-compose.prod.yml --env-file .env exec -T postgres psql -U postgres" \
-     bash scripts/migrate-data.sh
-   docker compose -f docker-compose.prod.yml --env-file .env restart
-   ```
-   `migrate-data.sh` brings the monolith's database to the boundary shape, empties each service's
-   tables and refills them with the same ids, moves the sequences past them and refreshes the
-   search suggestions. (Fetch `scripts/migrate-data.sh` and `scripts/migrate/legacy-upgrade.sql`
-   from the merged commit into `/opt/ecommerce/deploy/scripts/` first.)
+```bash
+echo <volume-name> | sudo tee /opt/ecommerce/deploy/.pgdata_volume
+```
 
-Access tokens are now RS256, so an access token the monolith issued is refused. Refresh tokens are
-opaque and copied with their table, so the storefront's next refresh obtains a new access token
-and nobody has to sign in again.
+`deploy.sh` creates the four service databases and logins on it if they are missing
+(`infra/postgres-init.sh`); the services then create their tables.
+
+The one-time tool that copied the previous application's data into the service databases is not
+part of this tree; it is kept at the git tag `data-migration-tools`
+(`scripts/migrate-data.sh`, usage in its header).
 
 ## The readiness gate
 

@@ -5,7 +5,7 @@
 # Run this against a scratch database at least once so the procedure is known
 # to work before the day it is needed.
 #
-# Usage: ./restore.sh <s3-bucket> <key>            e.g. daily/ecommjava-2026-09-15T02-00-00Z.sql.gz
+# Usage: ./restore.sh <s3-bucket> <key>            e.g. daily/shopkart-2026-09-15T02-00-00Z.sql.gz
 #        ./restore.sh <s3-bucket> latest
 set -euo pipefail
 

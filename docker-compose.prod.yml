@@ -27,9 +27,9 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
-      # The monolith's database name: kept so an existing volume upgrades in
-      # place and scripts/migrate-data.sh has its source. No service uses it.
-      POSTGRES_DB: ecommjava
+      # The services' four databases and logins are created by infra/postgres-init.sh
+      # (on an existing volume, by deploy.sh).
+      POSTGRES_DB: postgres
       USER_DB_PASSWORD: ${USER_DB_PASSWORD:?USER_DB_PASSWORD must be set}
       PRODUCT_DB_PASSWORD: ${PRODUCT_DB_PASSWORD:?PRODUCT_DB_PASSWORD must be set}
       ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:?ORDER_DB_PASSWORD must be set}
@@ -39,7 +39,7 @@ services:
       - ./infra/postgres-init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
       - ./infra/postgres-init.sql:/infra/postgres-init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d ecommjava"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -157,6 +157,6 @@ services:
 
 volumes:
   pgdata:
-    # On the live host set PGDATA_VOLUME to the monolith's existing volume, so
-    # the cut-over keeps its data (deploy/README.md); empty for a fresh host.
+    # Set PGDATA_VOLUME to run on an existing volume (deploy/README.md); unset,
+    # a fresh one is created.
     name: ${PGDATA_VOLUME:-shopkart_pgdata}

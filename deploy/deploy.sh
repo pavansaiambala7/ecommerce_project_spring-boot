@@ -15,13 +15,13 @@ ENV_FILE="$DEPLOY_DIR/.env"
 LAST_GOOD_FILE="$DEPLOY_DIR/.last_good_tag"
 COMPOSE="docker compose -f $DEPLOY_DIR/docker-compose.prod.yml --env-file $ENV_FILE"
 SERVICES="user-service product-service order-service payment-service gateway nginx"
-# The live host keeps the monolith's Postgres volume through the cut-over: its
-# name goes in .pgdata_volume once (deploy/README.md). A fresh host has none.
+# To run on an existing Postgres volume, its name goes in .pgdata_volume once
+# (deploy/README.md). A fresh host has none.
 PGDATA_VOLUME="${PGDATA_VOLUME:-$(cat "$DEPLOY_DIR/.pgdata_volume" 2>/dev/null || true)}"
 
 log() { echo "[deploy] $*"; }
 
-# On a volume the monolith created, the per-service databases and logins do not
+# On a volume created before, the per-service databases and logins may not
 # exist yet: Postgres runs init scripts only on an empty volume. Create them once.
 ensure_databases() {
     $COMPOSE up -d postgres
