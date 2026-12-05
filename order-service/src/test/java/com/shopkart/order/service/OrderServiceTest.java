@@ -386,6 +386,17 @@ class OrderServiceTest {
         verify(orderDao, never()).save(any(Order.class));
     }
 
+    /** Bug 2: a FAILED order no longer holds stock, so a late payment must not revive it. */
+    @Test
+    void recordPaymentSucceeded_shouldRefuseAFailedOrder() {
+        testOrder.setStatus(Order.OrderStatus.FAILED);
+        when(orderDao.findById(ORDER_ID)).thenReturn(Optional.of(testOrder));
+
+        assertFalse(orderService.recordPaymentSucceeded(ORDER_ID, 8));
+
+        assertEquals(Order.OrderStatus.FAILED, testOrder.getStatus());
+    }
+
     /** Refunds cover dispatched orders too, which the state machine forbids; this path allows them. */
     @Test
     void recordPaymentRefunded_shouldRefundADeliveredOrderAndReturnItsStock() {

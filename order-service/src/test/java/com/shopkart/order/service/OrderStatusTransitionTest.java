@@ -123,7 +123,6 @@ class OrderStatusTransitionTest {
 			"CREATED, PAID",
 			"CREATED, FAILED",
 			"CREATED, CANCELLED",
-			"FAILED,  PAID",
 			"FAILED,  CANCELLED",
 			"PAID,    SHIPPED",
 			"PAID,    REFUNDED",
@@ -153,6 +152,9 @@ class OrderStatusTransitionTest {
 			"CREATED,   SHIPPED",
 			// Shipping something nobody paid for.
 			"FAILED,    SHIPPED",
+			// Bug 2: a FAILED order's stock has gone back; paying for it now would
+			// sell units it no longer holds. Such a payment is refunded instead.
+			"FAILED,    PAID",
 			// Refunding money that was never taken.
 			"CREATED,   REFUNDED",
 			// A shipped order is past the point of cancellation.

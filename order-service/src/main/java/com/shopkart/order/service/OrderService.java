@@ -121,6 +121,35 @@ public class OrderService {
      *
      * @return how many orders were cancelled
      */
+    /**
+     * Cancels orders nobody paid for within {@code olderThan}, returning their
+     * stock through the outbox. Before this an abandoned checkout held its units
+     * for ever, so a few unpaid carts could make a product look sold out.
+     *
+     * <p>Only CREATED orders: a paid order is the customer's, and a payment that
+     * arrives after its order expired is refused and refunded (bug 1's path).
+     *
+     * @return how many orders were cancelled
+     */
+    public int expireUnpaidOrders(java.time.Duration olderThan) {
+        List<Integer> unpaid = orderDao.findByStatusCreatedBefore(Order.OrderStatus.CREATED,
+                java.time.LocalDateTime.now().minus(olderThan));
+        int expired = 0;
+        for (int orderId : unpaid) {
+            Boolean done = transactions.execute(status -> orderDao.findWithItemsById(orderId)
+                    .filter(order -> order.getStatus() == Order.OrderStatus.CREATED)
+                    .map(order -> {
+                        cancelInternal(order);
+                        return true;
+                    })
+                    .orElse(false));
+            if (Boolean.TRUE.equals(done)) {
+                expired++;
+            }
+        }
+        return expired;
+    }
+
     public int cancelStalledReservations(java.time.Duration olderThan) {
         List<Integer> stalled = orderDao.findStalledReservations(java.time.LocalDateTime.now().minus(olderThan));
         int cancelled = 0;

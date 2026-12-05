@@ -98,9 +98,10 @@ public class Order {
                 case RESERVING -> next == CREATED || next == CANCELLED;
                 // Payment can succeed, fail, or the customer can give up.
                 case CREATED -> next == PAID || next == FAILED || next == CANCELLED;
-                // A failed payment may be retried; the stock was released when
-                // it failed and createOrder takes it again on a fresh attempt.
-                case FAILED -> next == PAID || next == CANCELLED;
+                // A FAILED order's stock has gone back, so it can only be
+                // closed. A payment arriving for it is refused, and Payment
+                // refunds it; paying again means placing a new order.
+                case FAILED -> next == CANCELLED;
                 // Paid but not yet dispatched: still cancellable, and
                 // refundable without a dispatch having happened.
                 case PAID -> next == SHIPPED || next == REFUNDED || next == CANCELLED;

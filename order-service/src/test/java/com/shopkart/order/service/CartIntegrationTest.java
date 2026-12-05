@@ -197,6 +197,36 @@ class CartIntegrationTest extends PostgresTestBase {
 		assertEquals(before, catalogue.stock(firstProductId));
 	}
 
+	/**
+	 * Bug 2: an order nobody pays for held its stock forever. After the expiry
+	 * window it is cancelled and the stock goes back; a paid order is left alone.
+	 */
+	@Test
+	void anUnpaidOrderExpiresAndItsStockComesBack() {
+		int before = catalogue.stock(firstProductId);
+		Order unpaid = orderService.createOrder(customerId, List.of(new OrderItem(firstProductId, 2)), markerAddress());
+		Order paid = orderService.createOrder(customerId, List.of(new OrderItem(firstProductId, 1)), markerAddress());
+		orderService.recordPaymentSucceeded(paid.getId(), 900);
+		jdbc.update("UPDATE orders SET created_at = created_at - interval '31 minutes' WHERE ship_pincode = '560091'");
+
+		assertEquals(1, orderService.expireUnpaidOrders(Duration.ofMinutes(30)));
+
+		assertEquals("CANCELLED", jdbc.queryForObject("SELECT status FROM orders WHERE id = ?", String.class,
+				unpaid.getId()));
+		assertEquals("PAID", jdbc.queryForObject("SELECT status FROM orders WHERE id = ?", String.class,
+				paid.getId()));
+		assertEquals(before - 1, catalogue.stock(firstProductId), "the unpaid order's two units are back");
+	}
+
+	@Test
+	void anUnpaidOrderInsideTheWindowIsKept() {
+		Order unpaid = orderService.createOrder(customerId, List.of(new OrderItem(firstProductId, 1)), markerAddress());
+
+		assertEquals(0, orderService.expireUnpaidOrders(Duration.ofMinutes(30)));
+		assertEquals("CREATED", jdbc.queryForObject("SELECT status FROM orders WHERE id = ?", String.class,
+				unpaid.getId()));
+	}
+
 	private int markerOrders() {
 		return jdbc.queryForObject("SELECT count(*) FROM orders WHERE ship_pincode = '560091'", Integer.class);
 	}
