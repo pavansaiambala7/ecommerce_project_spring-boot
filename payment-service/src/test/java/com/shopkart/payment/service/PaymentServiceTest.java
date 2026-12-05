@@ -1,5 +1,15 @@
 package com.shopkart.payment.service;
 
+import com.shopkart.payment.razorpay.RazorpayGateway;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static org.mockito.ArgumentMatchers.anyString;
+
+import static org.mockito.Mockito.doThrow;
+
+import static org.mockito.Mockito.times;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -50,6 +60,9 @@ class PaymentServiceTest {
 
     @Mock
     private OrderPaymentEvents orderPaymentEvents;
+
+    @Mock
+    private RazorpayGateway gateway;
 
     @InjectMocks
     private PaymentService paymentService;
@@ -192,6 +205,47 @@ class PaymentServiceTest {
         assertEquals(Payment.PaymentStatus.REFUNDED, result.getStatus());
         verify(orderLookup, never()).requireOrder(anyInt());
         verify(orderPaymentEvents).paymentRefunded(1, 1);
+    }
+
+    /** Bug 3: an admin refund of a Razorpay payment marked it REFUNDED and returned no money. */
+    @Test
+    void refundPayment_shouldReturnTheMoneyThroughTheGatewayExactlyOnce() {
+        testPayment.setRazorpayPaymentId("pay_1");
+        when(paymentDao.findByOrderId(1)).thenReturn(Optional.of(testPayment));
+        when(paymentDao.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+        Payment result = paymentService.refundPayment(1);
+
+        verify(gateway, times(1)).refund("pay_1");
+        assertEquals(Payment.PaymentStatus.REFUNDED, result.getStatus());
+        verify(orderPaymentEvents).paymentRefunded(1, 1);
+    }
+
+    @Test
+    void refundPayment_shouldChangeNothingWhenTheGatewayFails() {
+        testPayment.setRazorpayPaymentId("pay_1");
+        when(paymentDao.findByOrderId(1)).thenReturn(Optional.of(testPayment));
+        doThrow(new BusinessRuleException("Refund could not be processed by the gateway."))
+                .when(gateway).refund("pay_1");
+
+        assertThrows(BusinessRuleException.class, () -> paymentService.refundPayment(1));
+
+        assertEquals(Payment.PaymentStatus.SUCCESS, testPayment.getStatus());
+        verify(paymentDao, never()).save(any(Payment.class));
+        verify(orderPaymentEvents, never()).paymentRefunded(anyInt(), anyInt());
+    }
+
+    @Test
+    void refundPayment_ofCashOnDeliveryIsRecordedAsManual() {
+        testPayment.setMethod(Payment.PaymentMethod.COD);
+        when(paymentDao.findByOrderId(1)).thenReturn(Optional.of(testPayment));
+        when(paymentDao.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+        Payment result = paymentService.refundPayment(1);
+
+        verify(gateway, never()).refund(anyString());
+        assertEquals(Payment.PaymentStatus.REFUNDED, result.getStatus());
+        assertTrue(result.getFailureReason().contains("manual"), result.getFailureReason());
     }
 
     @Test

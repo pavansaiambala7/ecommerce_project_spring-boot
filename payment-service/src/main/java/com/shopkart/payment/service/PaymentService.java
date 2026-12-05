@@ -13,6 +13,7 @@ import com.shopkart.payment.client.OrderLookup.OrderView;
 import com.shopkart.payment.client.OrderPaymentEvents;
 import com.shopkart.payment.dao.PaymentDao;
 import com.shopkart.payment.model.Payment;
+import com.shopkart.payment.razorpay.RazorpayGateway;
 
 @Service
 public class PaymentService {
@@ -20,8 +21,11 @@ public class PaymentService {
     private final PaymentDao paymentDao;
     private final OrderLookup orderLookup;
     private final OrderPaymentEvents orderPaymentEvents;
+    private final RazorpayGateway gateway;
 
-    public PaymentService(PaymentDao paymentDao, OrderLookup orderLookup, OrderPaymentEvents orderPaymentEvents) {
+    public PaymentService(PaymentDao paymentDao, OrderLookup orderLookup, OrderPaymentEvents orderPaymentEvents,
+            RazorpayGateway gateway) {
+        this.gateway = gateway;
         this.paymentDao = paymentDao;
         this.orderLookup = orderLookup;
         this.orderPaymentEvents = orderPaymentEvents;
@@ -81,6 +85,17 @@ public class PaymentService {
             throw new BusinessRuleException("Cannot refund a payment with status " + payment.getStatus() + ".");
         }
 
+        if (payment.getRazorpayPaymentId() != null) {
+            // The money goes back first. If the gateway refuses, it throws, and
+            // nothing here has changed: the payment is still SUCCESS and Order
+            // is told nothing. Marking it REFUNDED without this call - as the
+            // monolith did - told the shop the money was returned when it was not.
+            gateway.refund(payment.getRazorpayPaymentId());
+        } else {
+            // Cash on delivery (or a payment taken outside Razorpay): there is no
+            // gateway to return it through, so someone hands it back.
+            payment.setFailureReason("Refund to be made manually: not paid through Razorpay.");
+        }
         payment.setStatus(Payment.PaymentStatus.REFUNDED);
         payment = paymentDao.save(payment);
         // Order returns the stock if the order still held it, and records REFUNDED.
