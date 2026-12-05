@@ -8,8 +8,8 @@
 #
 #   - ONE t3.medium (4 GB) running the gateway, four services, nginx, PostgreSQL
 #     and Redis under docker-compose. A t3.small (2 GB) cannot hold five JVMs.
-#     deploy/README.md describes a second instance for Jenkins; the build moved
-#     to GitHub's runners (.github/workflows/deploy.yml) and that host is gone.
+#     The build runs on GitHub's runners (.github/workflows/deploy.yml); the
+#     host only pulls and runs images.
 #   - NO key pair and NO port 22. Deploys arrive over Systems Manager, and
 #     Session Manager covers the rare need for a shell. The three things that
 #     used to break deploys here - a key file, a security group rule and a

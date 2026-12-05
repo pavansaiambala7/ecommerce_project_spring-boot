@@ -1,21 +1,21 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// The build writes straight into the Spring Boot static resources, so the WAR
-// serves the SPA from the same origin as the API and no CORS is involved in
-// production. The Dockerfile builds this in its own Node stage and copies the
-// output in; a plain `mvn package` outside Docker produces a backend-only WAR.
+// nginx serves the built SPA and proxies /api to the gateway from the same
+// origin, so no CORS is involved in production. nginx/Dockerfile builds it in
+// its own Node stage with --outDir dist; the outDir below is only a default
+// for a bare `npm run build`.
 export default defineConfig({
   plugins: [react()],
   build: {
-    outDir: '../src/main/resources/static',
+    outDir: 'dist',
     emptyOutDir: true,
   },
   server: {
     port: 3000,
     // Proxying keeps dev requests same-origin, so CORS never enters the picture
-    // locally either. Point this at the EC2 host instead of localhost to
-    // develop against the deployed API.
+    // locally either. :8080 is the gateway (docker compose up publishes it);
+    // point this at the EC2 host instead to develop against the deployed API.
     proxy: {
       '/api': {
         target: 'http://localhost:8080',
