@@ -304,3 +304,38 @@
 
 **Open questions**
 - None blocking.
+
+## 2026-12-06 — Phase 6: production setup
+
+**Done**
+- `docker-compose.prod.yml`: pulls six images from ECR by tag; only nginx publishes a port;
+  every secret required by name; the Postgres volume name configurable so the live host keeps
+  the monolith's data through the cut-over.
+- `.github/workflows/ci.yml`: a job per module chosen by path filters - a change under
+  `payment-service/` tests Payment alone; `common/`, the parent POM, `.mvn/` or the Dockerfile
+  test everything - then `scripts/e2e.sh` against the compose stack.
+- `.github/workflows/deploy.yml`: on `main`, tests, builds and pushes six images (one ECR
+  repository each), then deploys through SSM with the same OIDC role pattern as before.
+- `deploy/`: `deploy.sh` creates the service databases on an existing volume, pulls, starts,
+  and gates on every container's readiness plus a storefront request through nginx and the
+  gateway, rolling back to the last good tag; `fetch-secrets.sh` reads the new parameters (RS256
+  key, per-service database passwords, client secrets); `bootstrap-aws.sh` creates the six
+  repositories, the secrets and a t3.medium; backups are `pg_dumpall` of every service database.
+  `deploy/README.md` rewritten for the platform, including the cut-over steps.
+- `scripts/migrate-data.sh` (written in phase 3) now covers all four services.
+
+**Checks**
+- `docker compose -f docker-compose.prod.yml up` from an empty volume, with locally built images
+  under a test registry name: all eight containers healthy, the four service databases created
+  by the init script, and `scripts/e2e.sh` **13/13** against it.
+- Not run: the GitHub workflows and the AWS deploy. There is no GitHub remote for this repository
+  yet, and the prompt forbids triggering a deploy.
+
+**Fixed along the way**
+- The shell used to write `e2e.sh` and `fetch-secrets.sh` collapsed `\` to `\`, which put a
+  multi-line key into `.env` and literal newlines into `e2e.sh`; both rewritten exactly.
+
+**Open questions**
+- `migrate-data.sh` copies with `COPY` per column rather than `pg_dump --data-only` as the prompt
+  describes, because `product_db` drops a column the source has and generated columns must not
+  be copied (MIGRATION_NOTES 24). Same effect, ids preserved.

@@ -1,0 +1,159 @@
+# Production compose file for the app EC2 host (t3.medium, 4 GB - see README).
+#
+# Unlike docker-compose.yml, which builds every image locally, this pulls the
+# images CI pushed to ECR: the host never needs a JDK, Maven or Node, and a
+# deploy is an image swap. REGISTRY, IMAGE_TAG and every secret come from the
+# .env file that deploy/fetch-secrets.sh writes from SSM Parameter Store
+# immediately before this file is used - never commit that file.
+#
+# Only nginx publishes a port. The gateway, the services, Postgres and Redis are
+# reachable on the compose network alone; /internal/** is therefore reachable
+# by the services and by nothing outside the host.
+name: shopkart
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+x-auth: &auth
+  USER_SERVICE_URI: http://user-service:8081
+
+services:
+  postgres:
+    <<: *service
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      # The monolith's database name: kept so an existing volume upgrades in
+      # place and scripts/migrate-data.sh has its source. No service uses it.
+      POSTGRES_DB: ecommjava
+      USER_DB_PASSWORD: ${USER_DB_PASSWORD:?USER_DB_PASSWORD must be set}
+      PRODUCT_DB_PASSWORD: ${PRODUCT_DB_PASSWORD:?PRODUCT_DB_PASSWORD must be set}
+      ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:?ORDER_DB_PASSWORD must be set}
+      PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:?PAYMENT_DB_PASSWORD must be set}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres-init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+      - ./infra/postgres-init.sql:/infra/postgres-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ecommjava"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    <<: *service
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb",
+              "--maxmemory-policy", "volatile-ttl"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  user-service:
+    <<: *service
+    image: ${REGISTRY:?REGISTRY must be set}/shopkart-user-service:${IMAGE_TAG:?IMAGE_TAG must be set}
+    environment:
+      SERVER_PORT: "8081"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/user_db
+      SPRING_DATASOURCE_USERNAME: user_svc
+      SPRING_DATASOURCE_PASSWORD: ${USER_DB_PASSWORD}
+      # Required: production never signs with a throwaway key.
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY must be set}
+      SERVICE_CLIENTS: order:${ORDER_CLIENT_SECRET:?ORDER_CLIENT_SECRET must be set},payment:${PAYMENT_CLIENT_SECRET:?PAYMENT_CLIENT_SECRET must be set}
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  product-service:
+    <<: *service
+    image: ${REGISTRY}/shopkart-product-service:${IMAGE_TAG}
+    environment:
+      <<: *auth
+      SERVER_PORT: "8082"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/product_db
+      SPRING_DATASOURCE_USERNAME: product_svc
+      SPRING_DATASOURCE_PASSWORD: ${PRODUCT_DB_PASSWORD}
+      ORDER_SERVICE_URI: http://order-service:8083
+      REDIS_HOST: redis
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      user-service: { condition: service_healthy }
+
+  payment-service:
+    <<: *service
+    image: ${REGISTRY}/shopkart-payment-service:${IMAGE_TAG}
+    environment:
+      <<: *auth
+      SERVER_PORT: "8084"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/payment_db
+      SPRING_DATASOURCE_USERNAME: payment_svc
+      SPRING_DATASOURCE_PASSWORD: ${PAYMENT_DB_PASSWORD}
+      ORDER_SERVICE_URI: http://order-service:8083
+      SERVICE_CLIENT_ID: payment
+      SERVICE_CLIENT_SECRET: ${PAYMENT_CLIENT_SECRET}
+      # Blank until stored in SSM, at which point online payment becomes
+      # available without a code change; cash on delivery works without them.
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+    depends_on:
+      postgres: { condition: service_healthy }
+      user-service: { condition: service_healthy }
+
+  order-service:
+    <<: *service
+    image: ${REGISTRY}/shopkart-order-service:${IMAGE_TAG}
+    environment:
+      <<: *auth
+      SERVER_PORT: "8083"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/order_db
+      SPRING_DATASOURCE_USERNAME: order_svc
+      SPRING_DATASOURCE_PASSWORD: ${ORDER_DB_PASSWORD}
+      PRODUCT_SERVICE_URI: http://product-service:8082
+      SERVICE_CLIENT_ID: order
+      SERVICE_CLIENT_SECRET: ${ORDER_CLIENT_SECRET}
+    depends_on:
+      postgres: { condition: service_healthy }
+      user-service: { condition: service_healthy }
+      product-service: { condition: service_healthy }
+
+  gateway:
+    <<: *service
+    image: ${REGISTRY}/shopkart-gateway:${IMAGE_TAG}
+    environment:
+      <<: *auth
+      PRODUCT_SERVICE_URI: http://product-service:8082
+      ORDER_SERVICE_URI: http://order-service:8083
+      PAYMENT_SERVICE_URI: http://payment-service:8084
+      REDIS_HOST: redis
+      # nginx overwrites X-Forwarded-For with the real client address.
+      RATELIMIT_TRUST_XFF: "true"
+      # Same origin in production; a deliberate value so anything genuinely
+      # cross-origin fails loudly instead of against an accidental default.
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://15.134.105.201}
+    depends_on:
+      redis: { condition: service_healthy }
+      user-service: { condition: service_healthy }
+      product-service: { condition: service_healthy }
+      order-service: { condition: service_healthy }
+      payment-service: { condition: service_healthy }
+
+  nginx:
+    <<: *service
+    image: ${REGISTRY}/shopkart-nginx:${IMAGE_TAG}
+    ports: ["80:80"]
+    depends_on:
+      gateway: { condition: service_healthy }
+
+volumes:
+  pgdata:
+    # On the live host set PGDATA_VOLUME to the monolith's existing volume, so
+    # the cut-over keeps its data (deploy/README.md); empty for a fresh host.
+    name: ${PGDATA_VOLUME:-shopkart_pgdata}

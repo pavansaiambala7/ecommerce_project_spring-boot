@@ -1,0 +1,104 @@
+# Builds and tests only what a change touched.
+#
+# A change under payment-service/ builds and tests Payment alone. A change to
+# common/ or the parent pom.xml can affect every service, so it builds them all.
+# Each module is a separate job, so one slow suite never hides another's
+# failure, and a red X names the service that broke.
+name: CI
+
+on:
+  push:
+    branches: [main, microservices]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      modules: ${{ steps.pick.outputs.modules }}
+      e2e: ${{ steps.pick.outputs.e2e }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            shared:
+              - 'common/**'
+              - 'pom.xml'
+              - '.mvn/**'
+              - 'Dockerfile'
+            user-service: ['user-service/**']
+            product-service: ['product-service/**']
+            order-service: ['order-service/**']
+            payment-service: ['payment-service/**']
+            gateway: ['gateway/**']
+            stack:
+              - 'docker-compose.yml'
+              - 'nginx/**'
+              - 'infra/**'
+              - 'frontend/**'
+              - 'scripts/**'
+      - name: Choose modules
+        id: pick
+        env:
+          SHARED: ${{ steps.filter.outputs.shared }}
+          CHANGES: ${{ steps.filter.outputs.changes }}
+        run: |
+          ALL='["common","user-service","product-service","order-service","payment-service","gateway"]'
+          if [ "$SHARED" = "true" ]; then
+            echo "modules=$ALL" >> "$GITHUB_OUTPUT"
+          else
+            echo "modules=$(jq -c '[.[] | select(. != "stack" and . != "shared")]' <<<"$CHANGES")" >> "$GITHUB_OUTPUT"
+          fi
+          # Any change at all runs the end-to-end check on the whole stack.
+          if [ "$CHANGES" != "[]" ]; then echo "e2e=true" >> "$GITHUB_OUTPUT"; else echo "e2e=false" >> "$GITHUB_OUTPUT"; fi
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.modules != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.changes.outputs.modules) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      # Testcontainers needs a Docker daemon, which ubuntu-latest has. Each
+      # suite starts its own pgvector PostgreSQL (and Redis, for the gateway).
+      - name: Test ${{ matrix.module }}
+        run: ./mvnw -B -pl ${{ matrix.module }} -am verify
+      - name: Publish test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.module }}
+          path: |
+            ${{ matrix.module }}/target/surefire-reports/
+            ${{ matrix.module }}/target/site/jacoco/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  e2e:
+    needs: [changes, test]
+    if: always() && needs.changes.outputs.e2e == 'true' && needs.test.result != 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the stack
+        run: docker compose up -d --build --wait --wait-timeout 600
+      - name: End-to-end
+        run: scripts/e2e.sh http://localhost
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 200

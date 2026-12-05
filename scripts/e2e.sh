@@ -20,16 +20,13 @@ json() { "$PY" -c "import sys,json; d=json.load(sys.stdin); print(eval(sys.argv[
 STATUS_FILE="$(mktemp)"; trap 'rm -f "$STATUS_FILE"' EXIT
 call() { # method path [body] -> response body on stdout; status via $(status)
   local method="$1" path="$2" body="${3:-}"
-  local args=(-s -o - -w '
-%{http_code}' -X "$method" "$BASE$path" -H 'Content-Type: application/json')
+  local args=(-s -o - -w '\n%{http_code}' -X "$method" "$BASE$path" -H 'Content-Type: application/json')
   [[ -n "${TOKEN:-}" ]] && args+=(-H "Authorization: Bearer $TOKEN")
   [[ -n "$body" ]] && args+=(--data "$body")
   local out; out="$(curl "${args[@]}")"
   # Written to a file, not a variable: call usually runs inside $(...), a subshell.
-  echo "${out##*$'
-'}" > "$STATUS_FILE"
-  echo "${out%$'
-'*}"
+  echo "${out##*$'\n'}" > "$STATUS_FILE"
+  echo "${out%$'\n'*}"
 }
 status() { cat "$STATUS_FILE"; }
 expect() { [[ "$(status)" == "$1" ]] || fail "$2 (expected HTTP $1, got $(status))"; }

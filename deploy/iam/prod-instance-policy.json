@@ -1,0 +1,59 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "EcrAuth",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
+    },
+    {
+      "Sid": "EcrPullThisRepoOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage"
+      ],
+      "Resource": [
+        "arn:aws:ecr:*:*:repository/shopkart-user-service",
+        "arn:aws:ecr:*:*:repository/shopkart-product-service",
+        "arn:aws:ecr:*:*:repository/shopkart-order-service",
+        "arn:aws:ecr:*:*:repository/shopkart-payment-service",
+        "arn:aws:ecr:*:*:repository/shopkart-gateway",
+        "arn:aws:ecr:*:*:repository/shopkart-nginx"
+      ]
+    },
+    {
+      "Sid": "ReadOwnSecretsOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters"
+      ],
+      "Resource": "arn:aws:ssm:*:*:parameter/ecommerce/*"
+    },
+    {
+      "Sid": "DecryptSecureStringParameters",
+      "Effect": "Allow",
+      "Action": "kms:Decrypt",
+      "Resource": "arn:aws:kms:*:*:alias/aws/ssm"
+    },
+    {
+      "Sid": "ListOwnBackupBucketOnly",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::ecommerce-db-backups-792026110282"
+    },
+    {
+      "Sid": "WriteAndRestoreOwnBackupsOnly",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::ecommerce-db-backups-792026110282/daily/*"
+    }
+  ]
+}
