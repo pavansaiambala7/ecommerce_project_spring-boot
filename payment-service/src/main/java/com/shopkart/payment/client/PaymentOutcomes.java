@@ -1,27 +1,40 @@
 package com.shopkart.payment.client;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shopkart.common.outbox.OutboxOutcomeListener;
+import com.shopkart.payment.razorpay.RazorpayPaymentService;
 
 /**
- * Hears when Order refuses a payment notification. In the monolith this was the
- * {@code false} that {@code recordPaymentSucceeded} returned to {@code settle()},
- * which logged it and did nothing more; that behaviour is kept as it was. The
- * money is not yet returned (Part B, bug 1).
+ * Hears when Order refuses a payment notification: the order was cancelled
+ * while the shopper was paying, so the payment must be given back. In the
+ * monolith this refusal was only logged, and the shop kept the money.
  */
 @Component
 public class PaymentOutcomes implements OutboxOutcomeListener {
 
-	private static final Logger log = LoggerFactory.getLogger(PaymentOutcomes.class);
+	private record PaymentEvent(int paymentId) {
+	}
+
+	private final RazorpayPaymentService payments;
+	private final ObjectMapper objectMapper;
+
+	public PaymentOutcomes(RazorpayPaymentService payments, ObjectMapper objectMapper) {
+		this.payments = payments;
+		this.objectMapper = objectMapper;
+	}
 
 	@Override
 	public void refused(String destination, String path, String body, String reason) {
-		if (path.endsWith("/payment-succeeded")) {
-			log.warn("Payment captured but Order refused it ({} {}): {}; the money needs returning", path, body,
-					reason);
+		if (!path.endsWith("/payment-succeeded")) {
+			return;
+		}
+		try {
+			payments.returnRefusedPayment(objectMapper.readValue(body, PaymentEvent.class).paymentId(), reason);
+		} catch (JsonProcessingException e) {
+			throw new IllegalStateException("Unreadable payment-succeeded message: " + body, e);
 		}
 	}
 }

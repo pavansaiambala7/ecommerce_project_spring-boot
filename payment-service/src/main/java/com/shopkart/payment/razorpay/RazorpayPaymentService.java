@@ -155,6 +155,35 @@ public class RazorpayPaymentService {
 		return payment;
 	}
 
+	/**
+	 * Gives back a payment Order refused - the order was cancelled while the
+	 * shopper was in Razorpay's checkout. Before this the refusal was only logged
+	 * and the shop kept the money for an order it would never ship.
+	 *
+	 * <p>Called by the outbox relay when Order answers 409, inside the relay's
+	 * transaction: if the gateway refund fails, the exception rolls that back and
+	 * the message is delivered - and refused, and refunded - again. Only a
+	 * payment still marked SUCCESS is touched, so a repeat does nothing.
+	 */
+	@Transactional
+	public void returnRefusedPayment(int paymentId, String reason) {
+		Payment payment = paymentDao.findById(paymentId).orElse(null);
+		if (payment == null || payment.getStatus() != Payment.PaymentStatus.SUCCESS) {
+			return;
+		}
+		if (payment.getRazorpayPaymentId() != null) {
+			gateway.refund(payment.getRazorpayPaymentId());
+			payment.setStatus(Payment.PaymentStatus.REFUNDED);
+			payment.setFailureReason("Refunded: the order was no longer payable (" + reason + ")");
+		} else {
+			// Cash on delivery: nothing was collected, so there is nothing to return.
+			payment.setStatus(Payment.PaymentStatus.FAILED);
+			payment.setFailureReason("The order was no longer payable (" + reason + "); nothing was collected");
+		}
+		paymentDao.save(payment);
+		log.warn("Payment {} for order {} returned: Order refused it ({})", paymentId, payment.getOrderId(), reason);
+	}
+
 	@Transactional
 	public void markFailed(String razorpayOrderId, String reason) {
 		paymentDao.findByRazorpayOrderId(razorpayOrderId).ifPresent(payment -> {

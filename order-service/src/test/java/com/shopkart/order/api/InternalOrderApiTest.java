@@ -115,11 +115,18 @@ class InternalOrderApiTest extends PostgresTestBase {
 	@Test
 	void aPaymentForACancelledOrderIsRefused() throws Exception {
 		orderService.cancelOrder(lisasOrder.getId(), StubUserDirectory.LISA, false);
+		int stockAfterCancel = catalogue.stock(StubCatalogue.APPLES);
 
 		mockMvc.perform(post("/internal/orders/{id}/payment-succeeded", lisasOrder.getId()).with(service())
 				.contentType(MediaType.APPLICATION_JSON).content("{\"paymentId\":78}"))
 				.andExpect(status().isConflict())
 				.andExpect(jsonPath("$.success").value(false));
+
+		// Bug 1: the order stays cancelled and its stock is not taken again;
+		// Payment refunds the money (RefusedPaymentRefundTest).
+		mockMvc.perform(get("/internal/orders/{id}", lisasOrder.getId()).with(service()))
+				.andExpect(jsonPath("$.data.status").value("CANCELLED"));
+		org.junit.jupiter.api.Assertions.assertEquals(stockAfterCancel, catalogue.stock(StubCatalogue.APPLES));
 	}
 
 	@Test
