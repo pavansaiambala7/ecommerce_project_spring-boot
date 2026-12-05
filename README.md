@@ -11,7 +11,8 @@ storefront.
 > and every boundary between the parts is an explicit, tested HTTP contract instead of a JPA
 > relationship anyone could reach across.
 
-Demo accounts: `lisa` / `765` (shopper), `admin` / `123` (store admin).
+Demo shopper: `lisa` / `765`. There is no default admin: set `SEED_ADMIN_PASSWORD` (12+
+characters) and the `admin` account is created with that password at startup.
 
 ## Architecture
 

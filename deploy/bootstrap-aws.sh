@@ -75,6 +75,9 @@ put_secret /ecommerce/db-password "$(openssl rand -base64 24)"
 for svc in user product order payment; do
     put_secret "/ecommerce/${svc}-db-password" "$(openssl rand -hex 24)"
 done
+# The store's admin password (bug 6: it used to be published in the README).
+# Read it with: aws ssm get-parameter --name /ecommerce/seed-admin-password --with-decryption
+put_secret /ecommerce/seed-admin-password "$(openssl rand -base64 18)"
 # Each caller's secret for obtaining a service token from User.
 for svc in order payment; do
     put_secret "/ecommerce/${svc}-client-secret" "$(openssl rand -hex 32)"

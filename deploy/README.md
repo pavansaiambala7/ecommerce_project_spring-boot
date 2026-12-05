@@ -49,6 +49,7 @@ Then add the role's ARN as the `AWS_ROLE_ARN` repository secret.
 | `/ecommerce/db-password` | PostgreSQL superuser | yes |
 | `/ecommerce/{user,product,order,payment}-db-password` | each service's own login | yes |
 | `/ecommerce/{order,payment}-client-secret` | service tokens from User | yes |
+| `/ecommerce/seed-admin-password` | User: the `admin` account's password (none without it) | yes |
 | `/ecommerce/gemini-api-key` | Product: search embeddings, assistant | placeholder |
 | `/ecommerce/razorpay-key-id`, `-key-secret`, `-webhook-secret` | Payment | optional |
 

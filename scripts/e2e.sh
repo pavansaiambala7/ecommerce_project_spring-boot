@@ -89,6 +89,23 @@ sleep 3
   || fail "a COD order should stay CREATED until delivered"
 ok "COD order $ORDER is not marked paid before delivery"
 
+# The rest of the cash-on-delivery life needs the admin, which exists only when
+# the deployment set SEED_ADMIN_PASSWORD. Pass the same value as E2E_ADMIN_PASSWORD.
+if [[ -n "${E2E_ADMIN_PASSWORD:-}" ]]; then
+  SHOPPER_TOKEN="$TOKEN"; TOKEN=""
+  admin="$(call POST /api/auth/login "{\"username\":\"admin\",\"password\":\"$E2E_ADMIN_PASSWORD\"}")"
+  expect 200 "admin sign-in"
+  TOKEN="$(json "d['data']['accessToken']" <<<"$admin")"
+  call PATCH "/api/orders/$ORDER/status?status=SHIPPED" > /dev/null; expect 200 "ship the COD order"
+  call PATCH "/api/orders/$ORDER/status?status=DELIVERED" > /dev/null; expect 200 "deliver it"
+  ok "COD order shipped unpaid and delivered"
+  TOKEN="$SHOPPER_TOKEN"
+  eventually "delivery recorded the cash as collected through the outbox" \
+    "[[ \$(call GET /api/payments/order/$ORDER | json \"d['data']['status']\") == SUCCESS ]] && echo yes"
+else
+  echo "  --  skipped the delivery leg (set E2E_ADMIN_PASSWORD to run it)"
+fi
+
 # --- a second order, cancelled -----------------------------------------------
 second="$(call POST /api/orders "{\"items\":[{\"productId\":$PRODUCT,\"quantity\":1}]}")"; expect 201 "direct order"
 SECOND="$(json "d['data']['id']" <<<"$second")"

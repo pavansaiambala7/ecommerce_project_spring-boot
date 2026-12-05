@@ -60,6 +60,8 @@ services:
       # signs with a throwaway key and every restart signs everyone out.
       JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
       JWT_EPHEMERAL_KEY: ${JWT_EPHEMERAL_KEY:-true}
+      # Creates the admin account with this password; unset, there is no admin.
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
       SERVICE_CLIENTS: >-
         order:${ORDER_CLIENT_SECRET:-dev-order-secret-change-me},payment:${PAYMENT_CLIENT_SECRET:-dev-payment-secret-change-me}
     depends_on:

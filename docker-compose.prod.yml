@@ -65,6 +65,8 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${USER_DB_PASSWORD}
       # Required: production never signs with a throwaway key.
       JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY must be set}
+      # From SSM; without it no admin account exists.
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
       SERVICE_CLIENTS: order:${ORDER_CLIENT_SECRET:?ORDER_CLIENT_SECRET must be set},payment:${PAYMENT_CLIENT_SECRET:?PAYMENT_CLIENT_SECRET must be set}
     depends_on:
       postgres: { condition: service_healthy }

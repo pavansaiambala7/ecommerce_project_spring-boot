@@ -160,6 +160,20 @@ class UserServiceIntegrationTest extends PostgresTestBase {
 				.andExpect(jsonPath("$.success").value(false));
 	}
 
+	/** Bug 6: the admin exists because SEED_ADMIN_PASSWORD was set, and signs in with exactly that. */
+	@Test
+	void theSeededAdminSignsInWithTheConfiguredPassword() throws Exception {
+		mockMvc.perform(post("/api/auth/login")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"username\":\"admin\",\"password\":\"test-admin-password-1\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.role").value("ROLE_ADMIN"));
+		mockMvc.perform(post("/api/auth/login")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"username\":\"admin\",\"password\":\"123\"}"))
+				.andExpect(status().isUnauthorized());
+	}
+
 	@Test
 	void theKeySetIsPublishedWithoutThePrivateKey() throws Exception {
 		mockMvc.perform(get("/.well-known/jwks.json"))
@@ -191,11 +205,12 @@ class UserServiceIntegrationTest extends PostgresTestBase {
 	void usersAreLookedUpByIdWithAServiceToken() throws Exception {
 		Session session = register();
 
-		mockMvc.perform(get("/internal/users").param("ids", "1", String.valueOf(session.userId()), "999999")
+		int adminId = users.requireUserByUsername("admin").getId();
+		mockMvc.perform(get("/internal/users").param("ids", String.valueOf(adminId), String.valueOf(session.userId()), "999999")
 				.header(HttpHeaders.AUTHORIZATION, bearer(serviceToken())))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.data", hasSize(2)))
-				.andExpect(jsonPath("$.data[?(@.id == 1)].username").value("admin"))
+				.andExpect(jsonPath("$.data[?(@.id == " + adminId + ")].username").value("admin"))
 				.andExpect(jsonPath("$.data[*].password").doesNotExist());
 	}
 
@@ -220,7 +235,7 @@ class UserServiceIntegrationTest extends PostgresTestBase {
 	@Test
 	void aUsersTokenNeverOpensTheInternalApi() throws Exception {
 		Session session = register();
-		String admin = jwtService.generateAccessToken(users.requireUserById(1));
+		String admin = jwtService.generateAccessToken(users.requireUserByUsername("admin"));
 
 		mockMvc.perform(get("/internal/users").param("ids", "1")
 				.header(HttpHeaders.AUTHORIZATION, bearer(session.accessToken())))
@@ -297,7 +312,7 @@ class UserServiceIntegrationTest extends PostgresTestBase {
 	/** The user directory must never carry password hashes, whoever is asking. */
 	@Test
 	void admin_mayListUsersWithoutPasswordHashes() throws Exception {
-		String admin = jwtService.generateAccessToken(users.requireUserById(1));
+		String admin = jwtService.generateAccessToken(users.requireUserByUsername("admin"));
 
 		mockMvc.perform(get("/api/users").header(HttpHeaders.AUTHORIZATION, bearer(admin)))
 				.andExpect(status().isOk())
