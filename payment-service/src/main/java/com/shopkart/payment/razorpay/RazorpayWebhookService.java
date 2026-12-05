@@ -8,6 +8,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.shopkart.payment.client.OrderPaymentEvents;
 import com.shopkart.payment.dao.PaymentDao;
 import com.shopkart.payment.model.Payment;
 
@@ -32,9 +33,11 @@ public class RazorpayWebhookService {
 	private final JdbcTemplate jdbc;
 	private final PaymentDao paymentDao;
 	private final RazorpayPaymentService paymentService;
+	private final OrderPaymentEvents orderPaymentEvents;
 
 	public RazorpayWebhookService(JdbcTemplate jdbc, PaymentDao paymentDao,
-			RazorpayPaymentService paymentService) {
+			RazorpayPaymentService paymentService, OrderPaymentEvents orderPaymentEvents) {
+		this.orderPaymentEvents = orderPaymentEvents;
 		this.jdbc = jdbc;
 		this.paymentDao = paymentDao;
 		this.paymentService = paymentService;
@@ -120,8 +123,17 @@ public class RazorpayWebhookService {
 			return;
 		}
 		paymentDao.findByRazorpayPaymentId(razorpayPaymentId).ifPresent(payment -> {
+			// Already REFUNDED: an admin refund (which tells Order itself) or this
+			// same refund delivered again. Either way Order has heard, and must
+			// not be told twice.
+			if (payment.getStatus() == Payment.PaymentStatus.REFUNDED) {
+				return;
+			}
 			payment.setStatus(Payment.PaymentStatus.REFUNDED);
 			paymentDao.save(payment);
+			// As an admin refund does: Order records REFUNDED and returns the stock.
+			// Before this only the payment changed, and the order stayed PAID.
+			orderPaymentEvents.paymentRefunded(payment.getOrderId(), payment.getId());
 			log.info("Payment {} marked refunded by webhook", razorpayPaymentId);
 		});
 	}
