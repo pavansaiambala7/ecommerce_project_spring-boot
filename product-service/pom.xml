@@ -11,6 +11,14 @@
 	<name>product-service</name>
 	<description>Catalogue, search, suggestions, stock reservations and the shopping assistant</description>
 
+	<properties>
+		<!-- The search evaluation is opt-in: see the eval profile below. -->
+		<search.eval.groups></search.eval.groups>
+		<search.eval.excluded>eval</search.eval.excluded>
+		<search.eval.variants>keyword</search.eval.variants>
+		<search.eval.latency>true</search.eval.latency>
+	</properties>
+
 	<dependencies>
 		<dependency>
 			<groupId>com.shopkart</groupId>
@@ -118,6 +126,37 @@
 				<groupId>org.jacoco</groupId>
 				<artifactId>jacoco-maven-plugin</artifactId>
 			</plugin>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<configuration>
+					<groups>${search.eval.groups}</groups>
+					<excludedGroups>${search.eval.excluded}</excludedGroups>
+					<!-- The evaluation runs for minutes and prints its own progress. -->
+					<forkedProcessTimeoutInSeconds>7200</forkedProcessTimeoutInSeconds>
+					<systemPropertyVariables>
+						<search.eval.variants>${search.eval.variants}</search.eval.variants>
+						<search.eval.latency>${search.eval.latency}</search.eval.latency>
+					</systemPropertyVariables>
+				</configuration>
+			</plugin>
 		</plugins>
 	</build>
+
+	<profiles>
+		<!--
+			The search evaluation (SearchEvaluationTest): judged-query quality on
+			5,000 products and latency on 50,000. Minutes long, so never part of
+			the normal build:
+			    ./mvnw -pl common,product-service verify -Peval
+			    ./mvnw ... -Peval -Dsearch.eval.variants=keyword -Dsearch.eval.latency=false
+		-->
+		<profile>
+			<id>eval</id>
+			<properties>
+				<search.eval.groups>eval</search.eval.groups>
+				<search.eval.excluded>none</search.eval.excluded>
+			</properties>
+		</profile>
+	</profiles>
 </project>
