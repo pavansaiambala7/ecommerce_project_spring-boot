@@ -11,7 +11,7 @@ Search lives in `product-service` (the microservices split is done). Branch: `se
 | Phase | State |
 |---|---|
 | 1. Evaluation harness and baseline | done |
-| 2. Known search bugs | tests written |
+| 2. Known search bugs | done |
 | 3. Local embedding model | not started |
 | 4. Query understanding | not started |
 | 5. Retrieval | not started |
@@ -40,6 +40,30 @@ Search lives in `product-service` (the microservices split is done). Branch: `se
 - Latency budget: p95 150 ms at 50,000 products stands; the baseline's p95 is 10.9 ms.
 - The evaluation deletes the 96 seed grocery products before loading its catalogue: the judgments
   only cover generated products, and an unjudged product counts as irrelevant wherever it ranks.
+
+## Phase 2: known search bugs
+
+Each bug has a test in `SearchCandidateIntegrationTest` or `EmbeddingTextIntegrationTest`, run
+first against the unchanged code: 8 of the 9 tests failed there.
+
+1. Explicit sorts (price, rating, name, discount) list every keyword match with filters applied,
+   uncapped; the total is exact.
+2. Filters are inside both candidate lists. The vector list sets
+   `hnsw.iterative_scan = relaxed_order` (pgvector 0.8.6 here; checked once with
+   `SELECT extversion ...`), or widens `ef_search` on older pgvector.
+3. Creating or editing a product publishes `ProductChanged`; `ProductEmbeddingListener` embeds it
+   after commit, asynchronously. If embedding fails the stale vector is cleared so the embedding
+   job picks the product up.
+4. The embedded text is name, brand, category and description only.
+5. The keyword candidate list orders by rank before its LIMIT. **This test could not be made to
+   fail:** PostgreSQL computes `row_number() OVER (ORDER BY ts_rank ...)` by sorting, so the old
+   `LIMIT 200` happened to keep the best rows. The order was never guaranteed, so the explicit
+   `ORDER BY` stays, and the test stays as a guard.
+6. The total comes from `count(*) OVER ()` in the search statement; a page past the end reruns it
+   once for the total.
+7. Vector hits must be within `app.search.vector-margin` of the query's best hit and under
+   `app.search.max-vector-distance`. Default margin 0.10 for now; tuned in Phase 3, because no
+   vector model could run in Phase 2 (Gemini quota).
 
 ## Questions for the owner
 

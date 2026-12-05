@@ -19,6 +19,7 @@ Machine: Windows 11, 16 logical cores, PostgreSQL 16 + pgvector 0.8.6 in Docker 
 | Phase | Variant | Holdout recall@10 | Holdout NDCG@10 | Tuning NDCG@10 | All NDCG@10 | All MRR@10 | Zero-result | Nothing found | p50 ms (50k) | p95 ms (50k) |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 0 baseline | keyword only | 0.450 | 0.470 | 0.572 | 0.541 | 0.584 | 0.196 | 0.75 | 4.5 | 10.9 |
+| 2 bug fixes | keyword only | 0.450 | 0.470 | 0.572 | 0.541 | 0.584 | 0.196 | 0.75 | 3.9 | 10.2 |
 
 ## Notes per row
 
@@ -41,3 +42,11 @@ fallback when the query cannot be embedded.
   separate count query; the latency budget is judged on the benchmark.
 - Latency budget: p95 at or under **150 ms** at 50,000 products, as asked. The baseline uses 7% of
   it, so the budget stands.
+
+**Phase 2, bug fixes (keyword only).** Identical quality, as expected: the judged queries set no UI
+filter and no explicit sort, and the fixes are in filtering, sorting, counting and the vector
+list. What changed is covered by `SearchCandidateIntegrationTest` and
+`EmbeddingTextIntegrationTest` instead. p95 fell from 10.9 to 10.2 ms: a text search is now one
+statement, where it used to run its candidates twice (once for the page, once for the count).
+The relative vector cutoff is measured and tuned in Phase 3, with the first vector model this
+machine can run.

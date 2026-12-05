@@ -111,29 +111,25 @@ class EmbeddingServiceTest {
 	}
 
 	@Test
-	void embedProduct_writesVectorOntoTheProductRow() {
-		Category category = new Category();
-		category.setName("Fruits");
+	@SuppressWarnings("unchecked")
+	void embedProduct_readsTheProductByIdAndWritesItsVector() {
+		// The product is read back by id: this runs after the edit committed, on
+		// another thread, where the entity it was handed is detached.
 		Product product = new Product();
 		product.setId(7);
-		product.setName("Fresh Apple");
-		product.setDescription("Juicy red apple");
-		product.setBrand("Orchard Co");
-		product.setPrice(new BigDecimal("3.00"));
-		product.setQuantity(50);
-		product.setCategory(category);
-
-		when(embeddingModel.embed(any(TextSegment.class))).thenReturn(Response.from(vector()));
+		String text = EmbeddingService.productText("Fresh Apple", "Orchard Co", "Fruits", "Juicy red apple");
+		when(jdbc.query(anyString(), any(RowMapper.class), eq(6), eq(1)))
+				.thenReturn(List.of(new EmbeddingService.Row(7, text)));
+		when(embeddingModel.embedAll(anyList())).thenReturn(Response.from(List.of(vector())));
 
 		embeddingService.embedProduct(product);
 
-		ArgumentCaptor<TextSegment> segment = ArgumentCaptor.forClass(TextSegment.class);
-		verify(embeddingModel).embed(segment.capture());
-		String text = segment.getValue().text();
-		assertTrue(text.contains("Fresh Apple"), "name belongs in the embedded text");
-		assertTrue(text.contains("Orchard Co"), "brand is what shoppers search by");
-		assertTrue(text.contains("Fruits"), "category gives the vector its neighbourhood");
-
-		verify(jdbc).update(anyString(), anyString(), eq(7));
+		ArgumentCaptor<List<TextSegment>> segments = ArgumentCaptor.forClass(List.class);
+		verify(embeddingModel).embedAll(segments.capture());
+		String embedded = segments.getValue().get(0).text();
+		assertTrue(embedded.contains("Fresh Apple"), "name belongs in the embedded text");
+		assertTrue(embedded.contains("Orchard Co"), "brand is what shoppers search by");
+		assertTrue(embedded.contains("Fruits"), "category gives the vector its neighbourhood");
+		verify(jdbc).batchUpdate(anyString(), anyList());
 	}
 }

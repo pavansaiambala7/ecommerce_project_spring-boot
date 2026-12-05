@@ -8,7 +8,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import com.shopkart.product.model.Product;
 
@@ -69,8 +68,7 @@ public class EmbeddingService {
 	 * @return how many products were embedded
 	 */
 	public int embedMissing() {
-		return embed("SELECT p.product_id, p.name, p.description, p.brand, p.quantity, p.price, p.weight, "
-				+ "c.name AS category_name FROM product p "
+		return embed("SELECT p.product_id, p.name, p.description, p.brand, c.name AS category_name FROM product p "
 				+ "LEFT JOIN category c ON c.category_id = p.category_id "
 				+ "WHERE p.embedding IS NULL");
 	}
@@ -81,22 +79,15 @@ public class EmbeddingService {
 	 * since vectors from different models are not comparable.
 	 */
 	public int reindexAll() {
-		return embed("SELECT p.product_id, p.name, p.description, p.brand, p.quantity, p.price, p.weight, "
-				+ "c.name AS category_name FROM product p "
+		return embed("SELECT p.product_id, p.name, p.description, p.brand, c.name AS category_name FROM product p "
 				+ "LEFT JOIN category c ON c.category_id = p.category_id");
 	}
 
 	private int embed(String selectSql) {
 		List<Row> rows = jdbc.query(selectSql, (rs, n) -> new Row(
 				rs.getInt("product_id"),
-				buildProductText(
-						rs.getString("name"),
-						rs.getString("description"),
-						rs.getString("brand"),
-						rs.getString("category_name"),
-						rs.getBigDecimal("price") == null ? "" : rs.getBigDecimal("price").toPlainString(),
-						rs.getInt("weight"),
-						rs.getInt("quantity") > 0)));
+				productText(rs.getString("name"), rs.getString("brand"),
+						rs.getString("category_name"), rs.getString("description"))));
 
 		if (rows.isEmpty()) {
 			log.info("No products need embedding");
@@ -128,21 +119,14 @@ public class EmbeddingService {
 	 * job would never get past it.
 	 */
 	List<Row> nextBatch(int afterId, boolean onlyMissing, int limit) {
-		return jdbc.query("SELECT p.product_id, p.name, p.description, p.brand, p.quantity, p.price, p.weight, "
-				+ "c.name AS category_name FROM product p "
+		return jdbc.query("SELECT p.product_id, p.name, p.description, p.brand, c.name AS category_name FROM product p "
 				+ "LEFT JOIN category c ON c.category_id = p.category_id "
 				+ "WHERE p.product_id > ? " + (onlyMissing ? "AND p.embedding IS NULL " : "")
 				+ "ORDER BY p.product_id LIMIT ?",
 				(rs, n) -> new Row(
 						rs.getInt("product_id"),
-						buildProductText(
-								rs.getString("name"),
-								rs.getString("description"),
-								rs.getString("brand"),
-								rs.getString("category_name"),
-								rs.getBigDecimal("price") == null ? "" : rs.getBigDecimal("price").toPlainString(),
-								rs.getInt("weight"),
-								rs.getInt("quantity") > 0)),
+						productText(rs.getString("name"), rs.getString("brand"),
+								rs.getString("category_name"), rs.getString("description"))),
 				afterId, limit);
 	}
 
@@ -169,21 +153,21 @@ public class EmbeddingService {
 		return queryEmbeddingModel.embed(text).content().vector();
 	}
 
-	/** Re-embeds one product after it is created or edited. */
-	@Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+	/**
+	 * Re-embeds one product after it is created or edited.
+	 *
+	 * <p>Reads the product back by id rather than from the entity it was given:
+	 * this runs after the editing transaction committed, on another thread,
+	 * where the entity is detached and its category a lazy proxy that can no
+	 * longer load.
+	 */
 	public void embedProduct(Product product) {
-		String text = buildProductText(
-				product.getName(),
-				product.getDescription(),
-				product.getBrand(),
-				product.getCategory() == null ? null : product.getCategory().getName(),
-				product.getPrice() == null ? "" : product.getPrice().toPlainString(),
-				product.getWeight(),
-				product.getQuantity() > 0);
-		Embedding embedding = embeddingModel.embed(TextSegment.from(text)).content();
-		jdbc.update("UPDATE product SET embedding = CAST(? AS vector) WHERE product_id = ?",
-				toVectorLiteral(embedding.vector()), product.getId());
-		log.debug("Embedded product {} (id={})", product.getName(), product.getId());
+		List<Row> rows = nextBatch(product.getId() - 1, false, 1);
+		if (rows.isEmpty() || rows.get(0).id() != product.getId()) {
+			return;
+		}
+		embedBatch(rows);
+		log.debug("Embedded product id={}", product.getId());
 	}
 
 	/** How many products still have no vector. Surfaced by the reindex endpoint. */
@@ -194,18 +178,21 @@ public class EmbeddingService {
 	}
 
 	/**
-	 * The text a product is embedded as.
+	 * The text a product is embedded as: name, brand, category, description.
 	 *
 	 * <p>Products are never chunked. Chunking exists to fit documents that
 	 * exceed a model's context window, and a product record is a few dozen
 	 * tokens; splitting one across several vectors would scatter its identity
-	 * so that no single vector represented the whole item. One product, one
-	 * vector, built from the fields a shopper would actually search on.
+	 * so that no single vector represented the whole item.
+	 *
+	 * <p>Price, weight and stock are left out. They used to be in the text, so a
+	 * price edit silently made the vector stale, and "Price: 4999. Out of stock."
+	 * pulled together products whose only common ground was a number. Those are
+	 * filters, and the search applies them as filters.
 	 */
-	private String buildProductText(String name, String description, String brand,
-			String category, String price, int weight, boolean inStock) {
+	static String productText(String name, String brand, String category, String description) {
 		StringBuilder sb = new StringBuilder(256);
-		sb.append("Product: ").append(name);
+		sb.append(name == null ? "" : name);
 		if (brand != null && !brand.isBlank()) {
 			sb.append(". Brand: ").append(brand);
 		}
@@ -213,11 +200,8 @@ public class EmbeddingService {
 			sb.append(". Category: ").append(category);
 		}
 		if (description != null && !description.isBlank()) {
-			sb.append(". Description: ").append(description);
+			sb.append(". ").append(description);
 		}
-		sb.append(". Price: ").append(price);
-		sb.append(". Weight: ").append(weight).append("g");
-		sb.append(inStock ? ". In stock." : ". Out of stock.");
 		return sb.toString();
 	}
 

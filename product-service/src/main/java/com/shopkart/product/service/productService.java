@@ -3,6 +3,7 @@ package com.shopkart.product.service;
 import java.util.Collection;
 import java.util.List;
 
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -15,9 +16,11 @@ import com.shopkart.product.model.Product;
 @Service
 public class productService {
 	private final productDao productDao;
+	private final ApplicationEventPublisher events;
 
-	public productService(productDao productDao) {
+	public productService(productDao productDao, ApplicationEventPublisher events) {
 		this.productDao = productDao;
+		this.events = events;
 	}
 
 	@Transactional(readOnly = true)
@@ -32,7 +35,9 @@ public class productService {
 
 	@Transactional
 	public Product addProduct(Product product) {
-		return this.productDao.addProduct(product);
+		Product saved = this.productDao.addProduct(product);
+		events.publishEvent(new ProductChanged(saved.getId()));
+		return saved;
 	}
 
 	@Transactional(readOnly = true)
@@ -74,7 +79,9 @@ public class productService {
 			existing.setCategory(changes.getCategory());
 		}
 
-		return this.productDao.save(existing);
+		Product saved = this.productDao.save(existing);
+		events.publishEvent(new ProductChanged(saved.getId()));
+		return saved;
 	}
 
 	@Transactional

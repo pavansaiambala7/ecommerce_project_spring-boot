@@ -20,6 +20,7 @@ import com.shopkart.product.dto.CategoryResponse;
 import com.shopkart.product.dto.CategoryTreeResponse;
 import com.shopkart.product.dto.FacetResponse;
 import com.shopkart.product.dto.ProductResponse;
+import com.shopkart.product.search.SearchProperties;
 
 /**
  * Browse and search the catalogue: filters, sorting, pagination, facet counts,
@@ -56,20 +57,6 @@ public class CatalogueSearchService {
 	private static final Logger log = LoggerFactory.getLogger(CatalogueSearchService.class);
 
 	/**
-	 * Rows pulled from each ranking before fusion. Larger than any page the UI
-	 * shows, because a filter applied after the ANN scan can discard most of
-	 * what it returned; over-fetching keeps a full page available.
-	 */
-	private static final int CANDIDATE_POOL = 200;
-
-	/**
-	 * RRF damping constant. 60 is the value from the original TREC work and is
-	 * the usual default: large enough that the top few ranks do not dominate,
-	 * small enough that deep results still contribute little.
-	 */
-	private static final int RRF_K = 60;
-
-	/**
 	 * Size of the HNSW candidate list at query time. Higher means better recall
 	 * and more latency. Set per statement rather than globally so ordinary
 	 * non-vector queries are unaffected.
@@ -78,20 +65,9 @@ public class CatalogueSearchService {
 
 	private static final int MAX_PAGE_SIZE = 100;
 
-	/**
-	 * Cosine distance past which a vector match is not a match at all.
-	 *
-	 * <p>An ANN search always returns its nearest neighbours, however far away
-	 * they are. While a catalogue is still being embedded that is glaring: with
-	 * only the grocery seed embedded, a search for "saree" was answered with
-	 * Motichoor Ladoo, the nearest thing that happened to have a vector.
-	 *
-	 * <p>Measured against this catalogue with gemini-embedding-001: a real match
-	 * lands at 0.27-0.31 ("fresh apples" to Fresh Red Apples), while unrelated
-	 * products sit at 0.41-0.43 ("saree" to Motichoor Ladoo). The default splits
-	 * the two, and is a property so it can be retuned without a rebuild.
-	 */
-	private final double maxVectorDistance;
+	/** The explicit sorts: everything else ranks by relevance. */
+	private static final java.util.Set<String> EXPLICIT_SORTS =
+			java.util.Set.of("price_asc", "price_desc", "rating", "name", "discount");
 
 	/**
 	 * Full-text matching requires every word: "budget android phone" finds
@@ -117,12 +93,19 @@ public class CatalogueSearchService {
 
 	private final NamedParameterJdbcTemplate jdbc;
 	private final EmbeddingService embeddingService;
+	private final SearchProperties settings;
+
+	/**
+	 * Whether pgvector can keep scanning the HNSW graph until a filtered query
+	 * has enough rows (0.8 and later). Read once, on the first vector search.
+	 */
+	private volatile Boolean iterativeScan;
 
 	public CatalogueSearchService(NamedParameterJdbcTemplate jdbc, EmbeddingService embeddingService,
-			@org.springframework.beans.factory.annotation.Value("${app.search.max-vector-distance:0.40}") double maxVectorDistance) {
+			SearchProperties settings) {
 		this.jdbc = jdbc;
 		this.embeddingService = embeddingService;
-		this.maxVectorDistance = maxVectorDistance;
+		this.settings = settings;
 	}
 
 	/** One page of results plus the total for pagination controls. */
@@ -151,16 +134,10 @@ public class CatalogueSearchService {
 		if (!hasText) {
 			List<ProductResponse> items = jdbc.query(browseSql(query.getSort()), params,
 					CatalogueSearchService::mapProduct);
-			return new Page(items, countMatches(query, null, null), page, size);
+			return new Page(items, countBrowse(query), page, size);
 		}
 
 		params.addValue("q", query.getQ());
-		float[] queryVector = embedQueryOrNull(query.getQ());
-		boolean hasVector = queryVector != null;
-		if (hasVector) {
-			params.addValue("queryVector", toVectorLiteral(queryVector));
-			jdbc.getJdbcTemplate().execute("SET LOCAL hnsw.ef_search = " + EF_SEARCH);
-		}
 
 		// Full-text matching requires every word, so "cotton shirt for office"
 		// matches nothing. When that happens, match any word instead - which is
@@ -168,15 +145,89 @@ public class CatalogueSearchService {
 		// rather than by retrying an empty one, because with a vector side even
 		// one distant neighbour would look like a hit and suppress the retry.
 		String tsquery = hasKeywordMatch(query.getQ()) ? TSQUERY_ALL : TSQUERY_ANY;
-		List<ProductResponse> items = find(query, params, tsquery, hasVector);
-		String vectorLiteral = hasVector ? (String) params.getValue("queryVector") : null;
-		return new Page(items, countMatches(query, tsquery, vectorLiteral), page, size);
+
+		// Sorted by price, rating or discount, a search is a filter over every
+		// keyword match. Sorting only the 200 most relevant hid the cheapest
+		// match whenever it was not among them, and the total said 200.
+		if (query.getSort() != null && EXPLICIT_SORTS.contains(query.getSort())) {
+			return fetchPage(keywordSql(tsquery, orderBy(query.getSort(), false)), params, page, size);
+		}
+
+		float[] queryVector = embedQueryOrNull(query.getQ());
+		if (queryVector == null) {
+			return fetchPage(keywordSql(tsquery, "score DESC, p.product_id"), params, page, size);
+		}
+		params.addValue("queryVector", toVectorLiteral(queryVector))
+				.addValue("pool", settings.getCandidatePool())
+				.addValue("rrfK", settings.getRrfK())
+				.addValue("maxDistance", settings.getMaxVectorDistance())
+				.addValue("margin", settings.getVectorMargin());
+		prepareVectorScan();
+		return fetchPage(hybridSql(tsquery), params, page, size);
 	}
 
-	private List<ProductResponse> find(CatalogueQuery query, MapSqlParameterSource params, String tsquery,
-			boolean hasVector) {
-		String sql = hasVector ? hybridSql(query.getSort(), tsquery) : lexicalSql(query.getSort(), tsquery);
-		return jdbc.query(sql, params, CatalogueSearchService::mapProduct);
+	/**
+	 * Runs a listing statement that carries its own total as
+	 * {@code count(*) OVER ()}, so the page and the count come from one pass
+	 * over the candidates instead of the second, identical search a separate
+	 * count query used to run. A page past the end has no rows to carry the
+	 * total; only then is it fetched again from the first row.
+	 */
+	private Page fetchPage(String sql, MapSqlParameterSource params, int page, int size) {
+		List<ProductResponse> items = new ArrayList<>();
+		long[] total = { 0 };
+		jdbc.query(sql, params, rs -> {
+			items.add(mapProduct(rs, items.size()));
+			total[0] = rs.getLong("total_count");
+		});
+		if (items.isEmpty() && page > 0) {
+			MapSqlParameterSource first = new MapSqlParameterSource(params.getValues())
+					.addValue("limit", 1).addValue("offset", 0L);
+			jdbc.query(sql, first, rs -> {
+				total[0] = rs.getLong("total_count");
+			});
+		}
+		return new Page(items, total[0], page, size);
+	}
+
+	/**
+	 * Lets a filtered nearest-neighbour query find enough rows.
+	 *
+	 * <p>HNSW returns {@code ef_search} candidates and the filter runs on those,
+	 * so "laptops near this vector" in a catalogue whose nearest 100 vectors are
+	 * all phones used to return nothing. pgvector 0.8 can keep walking the graph
+	 * until the filtered query has its rows ({@code iterative_scan}); relaxed
+	 * order lets it return them slightly out of order, which the statement fixes
+	 * by ranking on the distance itself. Older pgvector has no such switch, so
+	 * the candidate list is widened instead.
+	 */
+	private void prepareVectorScan() {
+		if (iterativeScan == null) {
+			String version = jdbc.getJdbcTemplate().queryForObject(
+					"SELECT extversion FROM pg_extension WHERE extname = 'vector'", String.class);
+			iterativeScan = version != null && compareVersions(version, "0.8.0") >= 0;
+			log.info("pgvector {}: iterative index scans {}", version, iterativeScan ? "on" : "unavailable");
+		}
+		if (iterativeScan) {
+			jdbc.getJdbcTemplate().execute("SET LOCAL hnsw.ef_search = " + EF_SEARCH);
+			jdbc.getJdbcTemplate().execute("SET LOCAL hnsw.iterative_scan = relaxed_order");
+		} else {
+			jdbc.getJdbcTemplate().execute("SET LOCAL hnsw.ef_search = " + Math.max(EF_SEARCH,
+					Math.min(1000, settings.getCandidatePool() * 4)));
+		}
+	}
+
+	static int compareVersions(String a, String b) {
+		String[] x = a.split("\\.");
+		String[] y = b.split("\\.");
+		for (int i = 0; i < Math.max(x.length, y.length); i++) {
+			int xi = i < x.length ? Integer.parseInt(x[i].replaceAll("\\D.*", "")) : 0;
+			int yi = i < y.length ? Integer.parseInt(y[i].replaceAll("\\D.*", "")) : 0;
+			if (xi != yi) {
+				return Integer.compare(xi, yi);
+			}
+		}
+		return 0;
 	}
 
 	/**
@@ -277,53 +328,56 @@ public class CatalogueSearchService {
 	// ---------------------------------------------------------------- queries
 
 	/**
-	 * Nearest neighbours by vector distance.
+	 * Keyword and vector candidates fused with Reciprocal Rank Fusion, filters
+	 * applied inside each candidate list.
 	 *
-	 * <p>The inner query keeps ORDER BY ... LIMIT directly on the distance
-	 * operator, which is the only form pgvector can answer from the HNSW index;
-	 * anything wrapping the distance first silently falls back to a sequential
-	 * scan. The distance cutoff is therefore applied outside it, on the rows the
-	 * index already returned.
+	 * <p>Filtering inside matters as much as the fusion. With the filter applied
+	 * after each list's 200-row cut, "laptops" under a category or price filter
+	 * returned whatever few of the 200 survived - often nothing - while thousands
+	 * of matching products were never considered.
+	 *
+	 * <p>The vector list keeps ORDER BY ... LIMIT directly on the distance
+	 * operator, the only form pgvector answers from the HNSW index; anything
+	 * wrapping the distance first falls back to a sequential scan. The cutoffs
+	 * are applied outside it, on rows the index already returned: an absolute
+	 * ceiling, and a margin behind the best hit (see
+	 * {@link SearchProperties#getVectorMargin()}).
+	 *
+	 * <p>Both lists order by their own score before the LIMIT. The keyword list
+	 * used to cut at 200 with no ORDER BY, so with more than 200 matches it kept
+	 * whichever rows the scan reached first and the best match could be dropped.
+	 * Ties break on product id so a page is stable between requests.
 	 */
-	private String vecCte() {
+	private String hybridSql(String tsquery) {
 		return """
-				vec AS (
-				    SELECT product_id, row_number() OVER (ORDER BY distance) AS rank
-				    FROM (SELECT product_id, embedding <=> CAST(:queryVector AS vector) AS distance
-				          FROM product
-				          WHERE embedding IS NOT NULL
-				          ORDER BY embedding <=> CAST(:queryVector AS vector)
-				          LIMIT %d) ranked
-				    WHERE distance < %s
-				)""".formatted(CANDIDATE_POOL, maxVectorDistance);
-	}
-
-	/** Best full-text matches. The tsquery is a subquery because only a function call may be aliased in FROM. */
-	private static String lexCte(String tsquery) {
-		return """
-				lex AS (
-				    SELECT product_id, row_number() OVER (ORDER BY ts_rank(search_vector, q.tsq) DESC) AS rank
-				    FROM product, (SELECT %s) AS q(tsq)
-				    WHERE search_vector @@ q.tsq
-				    LIMIT %d
-				)""".formatted(tsquery, CANDIDATE_POOL);
-	}
-
-	private String hybridSql(String sort, String tsquery) {
-		return """
-				WITH %s,
-				%s
-				SELECT %s,
-				       coalesce(1.0 / (%d + vec.rank), 0) + coalesce(1.0 / (%d + lex.rank), 0) AS score
-				FROM product p
+				WITH lex AS (
+				    SELECT p.product_id,
+				           row_number() OVER (ORDER BY ts_rank(p.search_vector, q.tsq) DESC, p.product_id) AS rank
+				    FROM product p, (SELECT %s) AS q(tsq)
+				    WHERE p.search_vector @@ q.tsq AND %s
+				    ORDER BY ts_rank(p.search_vector, q.tsq) DESC, p.product_id
+				    LIMIT :pool
+				), vec AS (
+				    SELECT product_id, row_number() OVER (ORDER BY distance, product_id) AS rank
+				    FROM (SELECT product_id, distance, min(distance) OVER () AS best
+				          FROM (SELECT p.product_id, p.embedding <=> CAST(:queryVector AS vector) AS distance
+				                FROM product p
+				                WHERE p.embedding IS NOT NULL AND %s
+				                ORDER BY p.embedding <=> CAST(:queryVector AS vector)
+				                LIMIT :pool) nearest) scored
+				    WHERE distance <= :maxDistance AND distance <= best + :margin
+				), fused AS (
+				    SELECT coalesce(lex.product_id, vec.product_id) AS product_id,
+				           coalesce(1.0 / (:rrfK + vec.rank), 0) + coalesce(1.0 / (:rrfK + lex.rank), 0) AS score
+				    FROM lex FULL OUTER JOIN vec ON vec.product_id = lex.product_id
+				)
+				SELECT %s, f.score, count(*) OVER () AS total_count
+				FROM fused f
+				JOIN product p ON p.product_id = f.product_id
 				LEFT JOIN category c ON c.category_id = p.category_id
-				LEFT JOIN vec ON vec.product_id = p.product_id
-				LEFT JOIN lex ON lex.product_id = p.product_id
-				WHERE (vec.product_id IS NOT NULL OR lex.product_id IS NOT NULL) AND %s
-				ORDER BY %s
+				ORDER BY f.score DESC, p.product_id
 				LIMIT :limit OFFSET :offset
-				""".formatted(vecCte(), lexCte(tsquery), PRODUCT_COLUMNS, RRF_K, RRF_K,
-				filterPredicate(true), orderBy(sort, true));
+				""".formatted(tsquery, filterPredicate(true), filterPredicate(true), PRODUCT_COLUMNS);
 	}
 
 	/**
@@ -343,17 +397,21 @@ public class CatalogueSearchService {
 		}
 	}
 
-	/** Keyword-only ranking, used when the embedding service is unreachable. */
-	private String lexicalSql(String sort, String tsquery) {
+	/**
+	 * Every keyword match, in the given order: relevance when there is no query
+	 * vector, or an explicit sort. Not capped at a candidate pool, so an explicit
+	 * sort really is over every match and the total is exact.
+	 */
+	private String keywordSql(String tsquery, String order) {
 		return """
-				SELECT %s,
-				       ts_rank(p.search_vector, %s) AS score
+				SELECT %s, ts_rank(p.search_vector, q.tsq) AS score, count(*) OVER () AS total_count
 				FROM product p
+				CROSS JOIN (SELECT %s) AS q(tsq)
 				LEFT JOIN category c ON c.category_id = p.category_id
-				WHERE p.search_vector @@ %s AND %s
+				WHERE p.search_vector @@ q.tsq AND %s
 				ORDER BY %s
 				LIMIT :limit OFFSET :offset
-				""".formatted(PRODUCT_COLUMNS, tsquery, tsquery, filterPredicate(true), orderBy(sort, true));
+				""".formatted(PRODUCT_COLUMNS, tsquery, filterPredicate(true), order);
 	}
 
 	private String browseSql(String sort) {
@@ -367,43 +425,10 @@ public class CatalogueSearchService {
 				""".formatted(PRODUCT_COLUMNS, filterPredicate(true), orderBy(sort, false));
 	}
 
-	/**
-	 * How many products the search found.
-	 *
-	 * <p>Counts the same fused candidate set the results come from, including
-	 * the vector side. Counting only keyword matches reported "0 results" above
-	 * a page full of them. For a text search the number is bounded by
-	 * {@link #CANDIDATE_POOL}, which is what "showing the best 200 matches"
-	 * means; a filtered browse counts the whole catalogue exactly.
-	 */
-	private long countMatches(CatalogueQuery query, String tsquery, String queryVectorLiteral) {
-		MapSqlParameterSource params = filterParams(query);
-		String sql;
-		if (tsquery == null) {
-			sql = "SELECT count(*) FROM product p WHERE " + filterPredicate(true);
-		} else {
-			params.addValue("q", query.getQ());
-			if (queryVectorLiteral != null) {
-				// The same vector the search used; embedding the query again
-				// here would spend a second paid call on one number.
-				params.addValue("queryVector", queryVectorLiteral);
-			}
-			sql = queryVectorLiteral != null
-					? """
-							WITH %s,
-							%s
-							SELECT count(*) FROM product p
-							LEFT JOIN vec ON vec.product_id = p.product_id
-							LEFT JOIN lex ON lex.product_id = p.product_id
-							WHERE (vec.product_id IS NOT NULL OR lex.product_id IS NOT NULL) AND %s
-							""".formatted(vecCte(), lexCte(tsquery), filterPredicate(true))
-					: """
-							WITH %s
-							SELECT count(*) FROM product p
-							JOIN lex ON lex.product_id = p.product_id WHERE %s
-							""".formatted(lexCte(tsquery), filterPredicate(true));
-		}
-		Long total = jdbc.queryForObject(sql, params, Long.class);
+	/** How many products a filtered browse (no search text) lists: the catalogue, counted exactly. */
+	private long countBrowse(CatalogueQuery query) {
+		Long total = jdbc.queryForObject("SELECT count(*) FROM product p WHERE " + filterPredicate(true),
+				filterParams(query), Long.class);
 		return total == null ? 0 : total;
 	}
 
