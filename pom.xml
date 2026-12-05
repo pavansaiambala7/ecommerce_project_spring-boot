@@ -21,6 +21,7 @@
 		<module>common</module>
 		<module>user-service</module>
 		<module>product-service</module>
+		<module>payment-service</module>
 		<module>monolith</module>
 		<module>gateway</module>
 	</modules>

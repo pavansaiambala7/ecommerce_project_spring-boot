@@ -80,36 +80,8 @@ CREATE TABLE IF NOT EXISTS idempotent_request (
 );
 CREATE INDEX IF NOT EXISTS idx_idempotent_created ON idempotent_request (created_at);
 
-CREATE TABLE IF NOT EXISTS payments (
-    id                  serial PRIMARY KEY,
-    order_id            integer NOT NULL CONSTRAINT payments_order_id_key UNIQUE,
-    customer_id         integer NOT NULL,
-    amount              numeric(12, 2) NOT NULL,
-    method              varchar(20) NOT NULL,
-    status              varchar(20) NOT NULL DEFAULT 'PENDING',
-    transaction_id      varchar(255) CONSTRAINT payments_transaction_id_key UNIQUE,
-    created_at          timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    razorpay_order_id   varchar(64),
-    razorpay_payment_id varchar(64),
-    razorpay_signature  varchar(255),
-    failure_reason      varchar(255),
-    CONSTRAINT chk_payment_amount_non_negative CHECK (amount >= 0)
-);
-CREATE INDEX IF NOT EXISTS idx_payment_order ON payments (order_id);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_razorpay_order ON payments (razorpay_order_id)
-    WHERE razorpay_order_id IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_razorpay_payment ON payments (razorpay_payment_id)
-    WHERE razorpay_payment_id IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS razorpay_webhook_event (
-    event_id     varchar(80) PRIMARY KEY,
-    event_type   varchar(80) NOT NULL,
-    payload      text NOT NULL,
-    received_at  timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    processed_at timestamp,
-    error        text
-);
-CREATE INDEX IF NOT EXISTS idx_webhook_received ON razorpay_webhook_event (received_at);
+-- payments and razorpay_webhook_event moved to Payment's database (payment_db)
+-- in phase 4, likewise kept but no longer created here.
 
 -- ---------------------------------------------------------------------------
 -- Upgrades to a database created before the service boundaries were drawn.
@@ -126,18 +98,9 @@ ALTER TABLE cart_product DROP CONSTRAINT IF EXISTS cart_product_product_id_fkey;
 ALTER TABLE idempotent_request DROP CONSTRAINT IF EXISTS idempotent_request_customer_id_fkey;
 ALTER TABLE order_items DROP CONSTRAINT IF EXISTS order_items_product_id_fkey;
 ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_customer_id_fkey;
-ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_order_id_fkey;
 
 -- Order lines keep the product's name and photo from the time of ordering.
 -- Backfilling existing lines reads product rows, so scripts/migrate-data.sh does
 -- it (scripts/migrate/legacy-upgrade.sql) before Product's data leaves.
 ALTER TABLE order_items ADD COLUMN IF NOT EXISTS product_name varchar(255);
 ALTER TABLE order_items ADD COLUMN IF NOT EXISTS image_url varchar(255);
-
--- Payments carry their order's owner, so checking who may see one needs no call
--- to Order. Backfilled from the order, then made mandatory like a new column.
-ALTER TABLE payments ADD COLUMN IF NOT EXISTS customer_id integer;
-UPDATE payments pay SET customer_id = o.customer_id
-  FROM orders o
- WHERE pay.order_id = o.id AND pay.customer_id IS NULL;
-ALTER TABLE payments ALTER COLUMN customer_id SET NOT NULL;

@@ -14,10 +14,8 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  * service, and scanning it as well would register its filters twice. JPA keeps
  * its default of this package, which covers every module's entities.
  */
-@SpringBootApplication(scanBasePackages = { "com.shopkart.order",
-		"com.shopkart.payment", "com.shopkart.monolith" })
-@ConfigurationPropertiesScan({ "com.shopkart.order",
-		"com.shopkart.payment", "com.shopkart.monolith" })
+@SpringBootApplication(scanBasePackages = { "com.shopkart.order", "com.shopkart.monolith" })
+@ConfigurationPropertiesScan({ "com.shopkart.order", "com.shopkart.monolith" })
 @EnableScheduling
 public class MonolithApplication {
 

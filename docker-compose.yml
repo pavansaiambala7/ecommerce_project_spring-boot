@@ -15,6 +15,7 @@ x-db-passwords: &db-passwords
 # is told the whole list; each caller only its own entry.
 x-client-secrets:
   monolith: &monolith-secret ${MONOLITH_CLIENT_SECRET:-dev-monolith-secret-change-me}
+  payment: &payment-secret ${PAYMENT_CLIENT_SECRET:-dev-payment-secret-change-me}
 
 services:
   postgres:
@@ -58,7 +59,8 @@ services:
       # signs with a throwaway key and every restart signs everyone out.
       JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
       JWT_EPHEMERAL_KEY: ${JWT_EPHEMERAL_KEY:-true}
-      SERVICE_CLIENTS: monolith:${MONOLITH_CLIENT_SECRET:-dev-monolith-secret-change-me}
+      SERVICE_CLIENTS: >-
+        monolith:${MONOLITH_CLIENT_SECRET:-dev-monolith-secret-change-me},payment:${PAYMENT_CLIENT_SECRET:-dev-payment-secret-change-me}
     depends_on:
       postgres: { condition: service_healthy }
 
@@ -77,6 +79,24 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
+      user-service: { condition: service_healthy }
+
+  payment-service:
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: payment-service } }
+    environment:
+      SERVER_PORT: "8084"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/payment_db
+      SPRING_DATASOURCE_USERNAME: payment_svc
+      SPRING_DATASOURCE_PASSWORD: ${PAYMENT_DB_PASSWORD:-payment_dev}
+      USER_SERVICE_URI: http://user-service:8081
+      ORDER_SERVICE_URI: http://monolith:8080
+      SERVICE_CLIENT_ID: payment
+      SERVICE_CLIENT_SECRET: *payment-secret
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+    depends_on:
+      postgres: { condition: service_healthy }
       user-service: { condition: service_healthy }
 
   monolith:
@@ -99,6 +119,7 @@ services:
     environment:
       USER_SERVICE_URI: http://user-service:8081
       PRODUCT_SERVICE_URI: http://product-service:8082
+      PAYMENT_SERVICE_URI: http://payment-service:8084
       MONOLITH_URI: http://monolith:8080
       REDIS_HOST: redis
       # nginx overwrites X-Forwarded-For with the real client address, so the
@@ -111,6 +132,7 @@ services:
       redis: { condition: service_healthy }
       user-service: { condition: service_healthy }
       product-service: { condition: service_healthy }
+      payment-service: { condition: service_healthy }
       monolith: { condition: service_healthy }
 
   nginx:

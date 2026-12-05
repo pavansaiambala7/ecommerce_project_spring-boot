@@ -2,6 +2,7 @@ package com.shopkart.order.api;
 
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.context.ActiveProfiles;
@@ -96,5 +98,35 @@ class InternalOrderApiTest extends PostgresTestBase {
 	void noOneElseGetsIn() throws Exception {
 		mockMvc.perform(get("/internal/orders/{id}", lisasOrder.getId()))
 				.andExpect(status().isUnauthorized());
+	}
+
+	@Test
+	void aPaymentMovesTheOrderToPaidAndARepeatIsHarmless() throws Exception {
+		for (int i = 0; i < 2; i++) {
+			mockMvc.perform(post("/internal/orders/{id}/payment-succeeded", lisasOrder.getId()).with(service())
+					.contentType(MediaType.APPLICATION_JSON).content("{\"paymentId\":77}"))
+					.andExpect(status().isOk());
+		}
+		mockMvc.perform(get("/internal/orders/{id}", lisasOrder.getId()).with(service()))
+				.andExpect(jsonPath("$.data.status").value("PAID"));
+	}
+
+	/** Cancelled while the shopper was paying: an answer, which the relay reports back to Payment. */
+	@Test
+	void aPaymentForACancelledOrderIsRefused() throws Exception {
+		orderService.cancelOrder(lisasOrder.getId(), StubUserDirectory.LISA, false);
+
+		mockMvc.perform(post("/internal/orders/{id}/payment-succeeded", lisasOrder.getId()).with(service())
+				.contentType(MediaType.APPLICATION_JSON).content("{\"paymentId\":78}"))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.success").value(false));
+	}
+
+	@Test
+	void aShopperCannotReportTheirOwnPayment() throws Exception {
+		mockMvc.perform(post("/internal/orders/{id}/payment-succeeded", lisasOrder.getId())
+				.with(shopper(StubUserDirectory.LISA))
+				.contentType(MediaType.APPLICATION_JSON).content("{\"paymentId\":79}"))
+				.andExpect(status().isForbidden());
 	}
 }

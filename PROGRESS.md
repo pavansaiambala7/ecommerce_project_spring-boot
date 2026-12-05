@@ -227,3 +227,35 @@
 
 **Open questions**
 - None blocking.
+
+## 2026-12-05 — Phase 4: Payment extracted
+
+**Done**
+- `payment-service` (port 8084, `payment_db`): cash-on-delivery and Razorpay payments, the signed
+  webhook, refunds, `Idempotency-Key` replays, moved with `git mv`.
+- Transactional outbox and relay in `common` (MIGRATION_NOTES 29). Payment tells Order
+  `payment-succeeded` and `payment-refunded` through it; Order gained both internal endpoints,
+  keyed by payment id, a refused payment answering 409.
+- Payment reads an order's owner, status and total from `GET /internal/orders/{id}` with its own
+  service token.
+- The monolith now holds only Order: no public paths, no Razorpay, Caffeine or catalogue
+  dependencies.
+
+**Tests moved or rewritten, and why** (none deleted or skipped)
+- `PaymentServiceTest` and `RazorpayGatewayTest` moved unchanged; "Payment told Order" is now
+  "Payment wrote the outbox message", through the same interface.
+- The payment rows of the authorization matrix moved to Payment's `ApiAuthorizationTest`, with
+  two added (Razorpay config is public, starting a payment is not).
+- New: `OutboxRelayIntegrationTest` (no message without a committed transaction, delivery as the
+  service, Order down then back, refusal reported once, malformed parked) and Order's side of the
+  payment events in `InternalOrderApiTest` (repeat harmless, cancelled order refused, a shopper
+  cannot report a payment).
+
+**Checks**
+- `mvn verify`: common 21, payment-service 34, monolith 107, all passing; user-service 55,
+  product-service 98 and gateway 11 unchanged since phase 3.
+- End to end through the gateway: COD payment → order PAID via the outbox (delivered on the first
+  attempt); admin refund → REFUNDED; unsigned webhook → 401; Razorpay config public.
+
+**Open questions**
+- None blocking.

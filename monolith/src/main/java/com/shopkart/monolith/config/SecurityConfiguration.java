@@ -25,27 +25,17 @@ import com.shopkart.common.security.TokenAuthentication;
 /**
  * The monolith no longer signs anyone in: User issues the tokens, and this
  * verifies them against User's published keys. The authorization rules are the
- * monolith's, less the user and catalogue paths that moved out with their
- * controllers.
+ * monolith's, less the user, catalogue and payment paths that moved out with
+ * their controllers.
  */
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
 public class SecurityConfiguration {
 
-	/**
-	 * Public: the payment webhook and config. A token sent here is not read, so an
-	 * expired one cannot turn a public call into a 401.
-	 */
+	/** Nothing Order serves is public any more; only CORS preflights. */
 	static final RequestMatcher PUBLIC_PATHS = new OrRequestMatcher(
-			// Razorpay posts webhooks server-to-server and holds no JWT, so this
-			// path cannot require one. It is not unprotected: the handler rejects
-			// anything without a valid HMAC signature over the raw body, computed
-			// with a secret only Razorpay and this server know.
-			antMatcher(HttpMethod.POST, "/api/payments/razorpay/webhook"),
-			// Whether online payment is available at all is not a secret, and the
-			// storefront needs it before anyone signs in.
-			antMatcher(HttpMethod.GET, "/api/payments/razorpay/config"),
+			antMatcher(HttpMethod.GET, "/actuator/health/**"),
 			antMatcher(HttpMethod.OPTIONS, "/**"));
 
 	private final RestAuthenticationEntryPoint restAuthenticationEntryPoint;
@@ -94,8 +84,6 @@ public class SecurityConfiguration {
 				// Other services, calling as themselves.
 				.requestMatchers("/internal/**").hasAuthority(TokenAuthentication.AUTHORITY_INTERNAL)
 
-				// Administrative: refunds.
-				.requestMatchers("/api/payments/refund/**").hasRole("ADMIN")
 
 				// Everything else requires a signed-in customer; services
 				// additionally enforce per-record ownership. ROLE_USER rather than

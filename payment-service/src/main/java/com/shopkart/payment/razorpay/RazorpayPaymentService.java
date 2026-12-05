@@ -148,12 +148,10 @@ public class RazorpayPaymentService {
 		payment.setFailureReason(null);
 		payment = paymentDao.save(payment);
 
-		if (orderPaymentEvents.paymentSucceeded(payment.getOrderId(), payment.getId())) {
-			log.info("Payment {} confirmed for order {}", razorpayPaymentId, payment.getOrderId());
-		} else {
-			log.warn("Payment {} captured but order {} refused it; the money needs returning",
-					razorpayPaymentId, payment.getOrderId());
-		}
+		// Order hears of it through the outbox once this commits; a refusal comes
+		// back to PaymentOutcomes, which logs it as this method used to.
+		orderPaymentEvents.paymentSucceeded(payment.getOrderId(), payment.getId());
+		log.info("Payment {} confirmed for order {}", razorpayPaymentId, payment.getOrderId());
 		return payment;
 	}
 

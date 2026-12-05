@@ -297,3 +297,23 @@ Each already has a covering index except `order_items.product_id`, which gets
     longer touches product rows, so the races now run against `POST /internal/reservations` over
     HTTP, as Order calls it (`ReservationConcurrencyTest`). The one Order-side guarantee - a refused
     reservation rolls the order back - stayed in Order's tests.
+
+## 10. Found while extracting Payment (phase 4)
+
+28. **Order's answer to a payment now arrives after the payment commits.** In the monolith
+    `settle()` called Order inside its own transaction and logged a refusal there. Through the
+    outbox the payment commits first and the relay delivers afterwards, so a refusal (409) comes
+    back to `PaymentOutcomes`, which logs the same warning. Behaviour is otherwise unchanged: the
+    money is still not returned (Part B, bug 1).
+
+29. **The outbox lives in common, its table in each sender's database.** `Outbox.send` must run
+    inside the sender's transaction (it refuses otherwise). The relay polls every second, takes
+    due rows with `FOR UPDATE SKIP LOCKED`, and posts them as the sending service. 2xx →
+    DELIVERED; 409 → REFUSED, reported, never retried; other 4xx → DEAD for a person to inspect;
+    5xx and timeouts → retried with a backoff doubling from 2 s to 5 min, without limit. The DDL
+    is `common/src/main/resources/shopkart/outbox-schema.sql`, added to a sender's
+    `spring.sql.init.schema-locations`.
+
+30. **`idempotent_request` is split by endpoint.** It held replay records for both Order and
+    Payment; `migrate-data.sh` sends rows whose endpoint starts with `/api/payments` to
+    `payment_db` and the rest to `order_db`.

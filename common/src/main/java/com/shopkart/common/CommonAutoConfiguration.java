@@ -1,5 +1,7 @@
 package com.shopkart.common;
 
+import java.util.List;
+
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -15,6 +17,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -22,6 +26,10 @@ import com.shopkart.common.client.RemoteCalls;
 import com.shopkart.common.client.ServiceClientProperties;
 import com.shopkart.common.client.ServiceRestClients;
 import com.shopkart.common.client.ServiceTokenProvider;
+import com.shopkart.common.outbox.Outbox;
+import com.shopkart.common.outbox.OutboxOutcomeListener;
+import com.shopkart.common.outbox.OutboxProperties;
+import com.shopkart.common.outbox.OutboxRelay;
 
 import com.shopkart.common.exception.GlobalApiExceptionHandler;
 import com.shopkart.common.idempotency.IdempotencyService;
@@ -95,6 +103,32 @@ public class CommonAutoConfiguration {
 		@ConditionalOnMissingBean
 		RemoteCalls remoteCalls(ObjectMapper objectMapper) {
 			return new RemoteCalls(objectMapper);
+		}
+	}
+
+	/**
+	 * The transactional outbox and its relay, in a service that sends messages to
+	 * another. Needs a database for the table and a service token to deliver.
+	 */
+	@Configuration(proxyBeanMethods = false)
+	@ConditionalOnClass(name = "org.springframework.jdbc.core.JdbcTemplate")
+	@ConditionalOnProperty(prefix = "shopkart.outbox", name = "enabled", havingValue = "true")
+	@EnableConfigurationProperties(OutboxProperties.class)
+	static class OutboxConfiguration {
+
+		@Bean
+		@ConditionalOnMissingBean
+		Outbox outbox(JdbcTemplate jdbc, ObjectMapper objectMapper) {
+			return new Outbox(jdbc, objectMapper);
+		}
+
+		@Bean
+		@ConditionalOnMissingBean
+		OutboxRelay outboxRelay(JdbcTemplate jdbc, PlatformTransactionManager transactionManager,
+				ServiceRestClients clients, OutboxProperties properties, List<OutboxOutcomeListener> listeners,
+				ObjectMapper objectMapper) {
+			return new OutboxRelay(jdbc, new TransactionTemplate(transactionManager), clients,
+					properties.getDestinations(), listeners, objectMapper);
 		}
 	}
 

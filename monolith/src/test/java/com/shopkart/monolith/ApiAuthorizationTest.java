@@ -28,7 +28,7 @@ import com.shopkart.support.WithMockAppUser;
  * behaviour under test lives in the filters. The user, address and sign-in
  * paths moved to User with their controllers, and their rows of this matrix to
  * User's UserServiceIntegrationTest; the catalogue rows went to Product's
- * ApiAuthorizationTest.
+ * ApiAuthorizationTest, and the payment rows to Payment's.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -54,26 +54,9 @@ class ApiAuthorizationTest extends PostgresTestBase {
 	}
 
 	@Test
-	void anonymous_cannotRefundPayments() throws Exception {
-		mockMvc.perform(post("/api/payments/refund/1"))
-				.andExpect(status().isUnauthorized());
-	}
-
-	@Test
 	void anonymous_cannotReadTheCart() throws Exception {
 		mockMvc.perform(get("/api/cart"))
 				.andExpect(status().isUnauthorized());
-	}
-
-	/**
-	 * The storefront keeps sending whatever token it holds. On a public path an
-	 * expired or broken one is ignored, as the monolith's filter ignored it,
-	 * rather than turning browsing into a 401.
-	 */
-	@Test
-	void anInvalidTokenIsIgnoredOnPublicPaths() throws Exception {
-		mockMvc.perform(get("/api/payments/razorpay/config").header("Authorization", "Bearer not-a-token"))
-				.andExpect(status().isOk());
 	}
 
 	@Test
@@ -94,13 +77,6 @@ class ApiAuthorizationTest extends PostgresTestBase {
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"addressId\":999999}"))
 				.andExpect(status().isNotFound());
-	}
-
-	@Test
-	@WithMockAppUser(id = 2)
-	void user_cannotRefundPayments() throws Exception {
-		mockMvc.perform(post("/api/payments/refund/1"))
-				.andExpect(status().isForbidden());
 	}
 
 	@Test
