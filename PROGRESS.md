@@ -339,3 +339,22 @@
 - `migrate-data.sh` copies with `COPY` per column rather than `pg_dump --data-only` as the prompt
   describes, because `product_db` drops a column the source has and generated columns must not
   be copied (MIGRATION_NOTES 24). Same effect, ids preserved.
+
+## 2026-12-06 — Phase 7: documentation (Part A complete)
+
+**Done**
+- `README.md` rewritten: why the shop was split and that the single application is preserved at
+  tag `monolith-final`; the architecture; the checkout flow; one-command run; the schema
+  management section and its trade-off; deploy and instance size; known limitations, which list
+  the six bugs Part B fixes.
+- `docs/adr/`: 0001 REST plus outbox instead of a broker, 0002 the RESERVING status, 0003
+  `schema.sql` instead of Flyway.
+- `ROADMAP.md` for the platform (the monolith's roadmap lives in its own repository; see below).
+- `deploy/README.md` (phase 6), `frontend/vite.config.js` comments now describe the gateway.
+
+**Checks**
+- A fresh `git clone` of this repository, following only the README: `docker compose up --build`
+  brings all eight containers to healthy, and `scripts/e2e.sh` passes **13/13** against it.
+
+**Part A summary**: 328 tests, 0 failures; e2e green on the dev stack, the production compose
+file and a fresh clone.
