@@ -5,25 +5,29 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-import org.springframework.beans.factory.annotation.Qualifier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Primary;
 
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.model.chat.ChatLanguageModel;
-import dev.langchain4j.model.embedding.EmbeddingModel;
-import dev.langchain4j.model.googleai.GoogleAiEmbeddingModel;
 import dev.langchain4j.model.googleai.GoogleAiGeminiChatModel;
+import dev.langchain4j.model.output.Response;
 
+/**
+ * Gemini, for the chat assistant only. Search embeds in process (see
+ * SearchEmbedderConfig) and works with no GEMINI_API_KEY at all.
+ */
 @Configuration
 public class GeminiConfig {
 
+    private static final Logger log = LoggerFactory.getLogger(GeminiConfig.class);
+
     @Value("${gemini.api.key}")
     private String apiKey;
-
-    @Value("${gemini.embedding.model}")
-    private String embeddingModelName;
 
     @Value("${gemini.chat.model}")
     private String chatModelName;
@@ -41,61 +45,24 @@ public class GeminiConfig {
     private int maxOutputTokens;
 
     /**
-     * Vector width, which must match the {@code vector(...)} column declared in
-     * migration V2 and the pgvector store's configured dimension.
-     */
-    @Value("${pgvector.dimension:768}")
-    private int dimension;
-
-    /**
-     * The embedding model is pinned to the same dimensionality as the database
-     * column.
-     *
-     * <p>gemini-embedding-001 returns 3072 dimensions unless asked otherwise, so
-     * without {@code outputDimensionality} every insert into a {@code vector(768)}
-     * column would be rejected at runtime.
-     */
-    @Bean
-    @Primary
-    public EmbeddingModel embeddingModel() {
-        return GoogleAiEmbeddingModel.builder()
-                .apiKey(apiKey)
-                .modelName(embeddingModelName)
-                .outputDimensionality(dimension)
-                // Gemini's retrieval embeddings are asymmetric: a stored
-                // document and the query that should find it are embedded with
-                // different task types into the same space. Leaving this unset
-                // treats both as generic text and measurably weakens ranking.
-                // RETRIEVAL_DOCUMENT is correct here because this model is used
-                // for indexing; the query side is embedded separately.
-                .taskType(GoogleAiEmbeddingModel.TaskType.RETRIEVAL_DOCUMENT)
-                .build();
-    }
-
-    /**
-     * The query-side counterpart of {@link #embeddingModel()}.
-     *
-     * <p>Same model and dimensionality, different task type. Both must exist:
-     * embedding a search query as if it were a product description puts it in
-     * the wrong region of the space and costs recall.
-     */
-    @Bean
-    @Qualifier("queryEmbeddingModel")
-    public EmbeddingModel queryEmbeddingModel() {
-        return GoogleAiEmbeddingModel.builder()
-                .apiKey(apiKey)
-                .modelName(embeddingModelName)
-                .outputDimensionality(dimension)
-                .taskType(GoogleAiEmbeddingModel.TaskType.RETRIEVAL_QUERY)
-                .build();
-    }
-
-    /**
      * The primary chat model with its fallbacks, so one retired or overloaded
      * model does not take the assistant down. See {@link FallbackChatModel}.
      */
     @Bean
     public ChatLanguageModel chatLanguageModel() {
+        if (apiKey == null || apiKey.isBlank()) {
+            // The Gemini client refuses a blank key at construction, which used
+            // to stop the whole service from starting - search and catalogue
+            // included. Without a key the assistant answers from search results
+            // alone, as it does whenever the model fails.
+            log.warn("GEMINI_API_KEY is not set: the chat assistant will answer from search results only");
+            return new ChatLanguageModel() {
+                @Override
+                public Response<AiMessage> generate(List<ChatMessage> messages) {
+                    throw new IllegalStateException("No GEMINI_API_KEY configured");
+                }
+            };
+        }
         Set<String> names = new LinkedHashSet<>();
         names.add(chatModelName.strip());
         for (String name : fallbackModelNames.split(",")) {

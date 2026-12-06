@@ -199,12 +199,14 @@ export default function AdminCatalogue() {
               <Stat label="Embedded this run" value={number(job.embedded)} />
               <Stat label="Still missing" value={job.remaining < 0 ? '?' : number(job.remaining)} />
               {job.skipped > 0 && <Stat label="Skipped" value={number(job.skipped)} />}
+              {job.productsPerSecond > 0 && (
+                <Stat label="Products / second" value={number(Math.round(job.productsPerSecond))} />
+              )}
             </Box>
-
-            {job.backoffSeconds > 0 && (
-              <Alert severity="info" sx={{ mt: 2 }}>
-                Gemini quota reached — waiting {job.backoffSeconds}s before retrying.
-              </Alert>
+            {job.model && (
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                Model: {job.model} (runs inside the product service; no API key needed)
+              </Typography>
             )}
             {job.lastError && job.state !== 'RUNNING' && (
               <Alert severity="error" sx={{ mt: 2 }}>

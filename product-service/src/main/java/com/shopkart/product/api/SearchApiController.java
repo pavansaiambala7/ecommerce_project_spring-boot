@@ -38,9 +38,9 @@ public class SearchApiController {
     /**
      * Hybrid product search: keyword and semantic relevance fused.
      *
-     * <p>Every call spends a paid embedding request for the query, so the rate
-     * limit filter applies a tighter quota to this path than to the rest of the
-     * API.
+     * <p>The query is embedded in process, so a search costs CPU here rather
+     * than a paid call; the gateway still gives this path its own rate-limit
+     * tier.
      */
     @GetMapping
     public ResponseEntity<ApiResponse<List<ProductResponse>>> searchProducts(
@@ -64,7 +64,7 @@ public class SearchApiController {
      * Starts embedding products that have no vector yet, in the background.
      *
      * <p>This used to do the work inside the request. At fifty thousand products
-     * that is several hundred Gemini calls - long enough for any client or proxy
+     * that is minutes of model work - long enough for any client or proxy
      * to time out - so it now returns at once with the job's status, which
      * {@code GET /api/admin/catalogue/embeddings} reports as it progresses.
      *

@@ -20,6 +20,8 @@ Machine: Windows 11, 16 logical cores, PostgreSQL 16 + pgvector 0.8.6 in Docker 
 |---|---|---|---|---|---|---|---|---|---|---|
 | 0 baseline | keyword only | 0.450 | 0.470 | 0.572 | 0.541 | 0.584 | 0.196 | 0.75 | 4.5 | 10.9 |
 | 2 bug fixes | keyword only | 0.450 | 0.470 | 0.572 | 0.541 | 0.584 | 0.196 | 0.75 | 3.9 | 10.2 |
+| 3 local embeddings | keyword + multilingual-e5-small (kept) | 0.671 | 0.652 | 0.692 | 0.680 | 0.756 | 0.109 | 0.75 | 11.0 | 18.4 |
+| 3, not kept | keyword + bge-small-en-v1.5 | 0.571 | 0.558 | 0.668 | 0.634 | 0.647 | 0.130 | 0.75 | 10.6 | 17.1 |
 
 ## Notes per row
 
@@ -50,3 +52,36 @@ list. What changed is covered by `SearchCandidateIntegrationTest` and
 statement, where it used to run its candidates twice (once for the page, once for the count).
 The relative vector cutoff is measured and tuned in Phase 3, with the first vector model this
 machine can run.
+
+**Phase 3, local embedding model.** Search embeds in process; Gemini is no longer involved. Both
+candidate models were run, each at its own tuned vector cutoff (e5 0.16, bge 0.35; margin 0.10),
+and both latency rows are the **uncached** figures: the query-vector cache is emptied before every
+search, so each one pays for embedding its query.
+
+- **Choosing the cutoffs (tuning queries only).** Full sweep in
+  [docs/search-eval/phase3-cutoff-sweep.md](docs/search-eval/phase3-cutoff-sweep.md): 11 maximum
+  distances x 7 margins per model. Looser cutoffs score slightly higher (e5 0.707 at 0.18, bge
+  0.673 at 0.50) but answer a nonsense query with its nearest neighbours: "nothing found" on the
+  tuning queries drops from 0.67 (keyword search) to 0.33 or 0. The chosen cutoff is the loosest
+  that keeps it at 0.67.
+- **Choosing the model (tuning NDCG@10 at those cutoffs):** e5 0.692, bge 0.668. bge with its
+  query instruction ("Represent this sentence for searching relevant passages: ") scored 0.659
+  at its own matching cutoff, so the instruction stays off.
+- Where e5 wins over keyword search (NDCG@10, all queries): category 0.400 to 0.940, typo 0.190 to
+  0.498, code 0.781 to 0.946, multi-attribute 0.788 to 0.885. Unchanged: brand (1.000),
+  Hinglish (0.667: "chappal" and "joote" still find nothing). Vague queries stay poor (0.092).
+- Latency, 50,000 products: p95 18.4 ms uncached, 14.6 ms with the query cache warm (budget
+  150 ms). Keyword-only search measured in the same run: p95 11.0 ms.
+- Embedding the catalogue (16 cores, during the evaluation): 50,000 products in 153.8 s with e5
+  (325/s), 141.3 s with bge (354/s). Loading and warming the model: 1.6 s for e5, 5 ms for bge.
+- "washing machine" (should find nothing) still returns 140 products (139 with keyword search
+  alone, matching the word "machine"); Phase 4's query understanding is where that is addressed.
+- Memory of the Product container as built (`docker stats`, the image's `-Xmx512m`, 96 seed
+  products, after 300 distinct searches): **e5 1.23 GiB, bge 676 MiB** (1.19 GiB and 653 MiB just
+  after startup). ONNX Runtime's memory is native, outside the heap limit. The whole dev stack
+  (five services, PostgreSQL, Redis, nginx) with e5 used 3.08 GiB in the same state; the deploy
+  target has 4 GB. Peak memory during a 50,000-product embedding job inside the container was not
+  measured (Docker stopped when this machine's disk filled). See question 2 in
+  SEARCH_PROGRESS.md.
+- Earlier runs in this phase showed ~240 ms per search: the generic-plan problem described in
+  SEARCH_PROGRESS.md, fixed before these numbers were taken.

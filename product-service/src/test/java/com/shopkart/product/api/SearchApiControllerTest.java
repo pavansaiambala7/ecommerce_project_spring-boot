@@ -41,7 +41,7 @@ class SearchApiControllerTest {
 
     private static EmbeddingJobService.Status running(boolean full) {
         return new EmbeddingJobService.Status(EmbeddingJobService.State.RUNNING, full, 0, 0, 500,
-                java.time.Instant.now(), null, null, 0);
+                java.time.Instant.now(), null, null, "bge-small-en-v1.5-q", 0);
     }
 
     private static CatalogueSearchService.Page onePage() {

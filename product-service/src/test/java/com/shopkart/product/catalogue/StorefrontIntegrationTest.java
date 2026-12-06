@@ -85,7 +85,7 @@ class StorefrontIntegrationTest extends PostgresTestBase {
 		assertEquals(1, first.skippedUnknownDepartment());
 
 		// Pretend the first import was embedded, then re-import with one name changed.
-		jdbc.update("UPDATE product SET embedding = array_fill(0.01, ARRAY[768])::vector WHERE external_id LIKE 'it-%'");
+		jdbc.update("UPDATE product SET embedding = array_fill(0.01, ARRAY[384])::vector WHERE external_id LIKE 'it-%'");
 		String changed = fashionRows().replace("Peter England Slim Fit Shirt (M)", "Peter England Oxford Shirt (M)");
 		CatalogueImportService.ImportResult second = importService.importCsv(csv(changed));
 

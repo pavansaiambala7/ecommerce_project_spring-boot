@@ -5,15 +5,12 @@ import java.util.List;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import com.shopkart.product.model.Product;
+import com.shopkart.product.search.embedding.SearchEmbedder;
 
-import dev.langchain4j.data.embedding.Embedding;
-import dev.langchain4j.data.segment.TextSegment;
-import dev.langchain4j.model.embedding.EmbeddingModel;
 
 /**
  * Keeps {@code product.embedding} in step with the catalogue.
@@ -23,35 +20,28 @@ import dev.langchain4j.model.embedding.EmbeddingModel;
  * in one statement, and it removes the follow-up query per hit that the old
  * store-based lookup needed.
  *
- * <p>Two properties matter at catalogue scale:
- *
- * <ul>
- * <li><b>Batched.</b> Gemini embeds up to 100 segments per call. Embedding one
- * product per request turns a fifty-thousand product index into fifty thousand
- * round trips; batching makes it five hundred.</li>
- * <li><b>Resumable.</b> {@link #embedMissing()} only touches rows with no
- * vector, so a run interrupted by a quota limit or a restart continues where it
- * stopped. The previous implementation truncated the whole index before it
- * began, which meant any failure left the catalogue unsearchable.</li>
- * </ul>
+ * <p>The model runs in this process ({@link SearchEmbedder}): no network call,
+ * no key, no quota. Work is still batched - one {@code embedDocuments} call per
+ * batch spreads the texts across every CPU core - and still resumable:
+ * {@link #embedMissing()} only touches rows with no vector, so a run stopped
+ * by a restart continues where it left off.
  */
 @Service
 public class EmbeddingService {
 
 	private static final Logger log = LoggerFactory.getLogger(EmbeddingService.class);
 
-	/** Gemini's batchEmbedContents ceiling, and what LangChain4j batches to. */
-	private static final int BATCH_SIZE = 100;
+	/**
+	 * Texts per embedding call: enough to keep every core busy for the length
+	 * of a call, small enough that stopping the job waits only for one batch.
+	 */
+	static final int BATCH_SIZE = 256;
 
-	private final EmbeddingModel embeddingModel;
-	private final EmbeddingModel queryEmbeddingModel;
+	private final SearchEmbedder embedder;
 	private final JdbcTemplate jdbc;
 
-	public EmbeddingService(EmbeddingModel embeddingModel,
-			@Qualifier("queryEmbeddingModel") EmbeddingModel queryEmbeddingModel,
-			JdbcTemplate jdbc) {
-		this.embeddingModel = embeddingModel;
-		this.queryEmbeddingModel = queryEmbeddingModel;
+	public EmbeddingService(SearchEmbedder embedder, JdbcTemplate jdbc) {
+		this.embedder = embedder;
 		this.jdbc = jdbc;
 	}
 
@@ -131,12 +121,11 @@ public class EmbeddingService {
 	}
 
 	int embedBatch(List<Row> batch) {
-		List<TextSegment> segments = batch.stream().map(r -> TextSegment.from(r.text())).toList();
-		List<Embedding> embeddings = embeddingModel.embedAll(segments).content();
+		List<float[]> vectors = embedder.embedDocuments(batch.stream().map(Row::text).toList());
 
 		List<Object[]> args = new ArrayList<>(batch.size());
 		for (int i = 0; i < batch.size(); i++) {
-			args.add(new Object[] { toVectorLiteral(embeddings.get(i).vector()), batch.get(i).id() });
+			args.add(new Object[] { toVectorLiteral(vectors.get(i)), batch.get(i).id() });
 		}
 
 		// Cast in SQL rather than binding a vector type: the JDBC driver has no
@@ -145,12 +134,13 @@ public class EmbeddingService {
 		return batch.size();
 	}
 
-	/**
-	 * Embeds a search query, using the RETRIEVAL_QUERY task type rather than the
-	 * RETRIEVAL_DOCUMENT one used for indexing.
-	 */
+	/** Embeds a search query (cached; see {@link com.shopkart.product.search.embedding.CachingSearchEmbedder}). */
 	public float[] embedQuery(String text) {
-		return queryEmbeddingModel.embed(text).content().vector();
+		return embedder.embedQuery(text);
+	}
+
+	public String modelName() {
+		return embedder.name();
 	}
 
 	/**

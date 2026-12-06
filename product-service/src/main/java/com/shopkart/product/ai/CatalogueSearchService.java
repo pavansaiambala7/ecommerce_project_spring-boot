@@ -127,6 +127,7 @@ public class CatalogueSearchService {
 		int page = Math.max(query.getPage(), 0);
 
 		boolean hasText = query.getQ() != null && !query.getQ().isBlank();
+		planForTheseValues();
 		MapSqlParameterSource params = filterParams(query)
 				.addValue("limit", size)
 				.addValue("offset", (long) page * size);
@@ -191,6 +192,23 @@ public class CatalogueSearchService {
 	}
 
 	/**
+	 * Plans every statement in this transaction for the values it is run with.
+	 *
+	 * <p>The JDBC driver turns a statement it has run five times into a
+	 * server-side prepared statement, and Postgres may then switch it to one
+	 * generic plan for all values. Every optional filter here is written
+	 * {@code CAST(:x AS ...) IS NULL OR ...}, which only folds away once the
+	 * value is known, so the generic plan keeps all of them and cannot use the
+	 * vector index well: a search that took 8 ms took 250 ms from about its
+	 * tenth repetition on, measured on the 5,000-product evaluation catalogue.
+	 * Planning each time is cheap next to that: the vector part plans in about
+	 * 0.3 ms.
+	 */
+	private void planForTheseValues() {
+		jdbc.getJdbcTemplate().execute("SET LOCAL plan_cache_mode = force_custom_plan");
+	}
+
+	/**
 	 * Lets a filtered nearest-neighbour query find enough rows.
 	 *
 	 * <p>HNSW returns {@code ef_search} candidates and the filter runs on those,
@@ -240,6 +258,7 @@ public class CatalogueSearchService {
 	 */
 	@Transactional(readOnly = true)
 	public FacetResponse facets(CatalogueQuery query) {
+		planForTheseValues();
 		MapSqlParameterSource params = filterParams(query);
 
 		// Aliased predicate: this query joins product and category, and both
@@ -383,10 +402,10 @@ public class CatalogueSearchService {
 	/**
 	 * Embeds the query, or returns null if the embedding service is unavailable.
 	 *
-	 * <p>Search must not depend on a third party being up. An expired key, an
-	 * exhausted quota or a Gemini outage would otherwise take the entire
-	 * catalogue search down with a 500; degrading to keyword-only search keeps
-	 * the shop usable, just less clever.
+	 * <p>The model runs in this process now, but it can still fail - a corrupt
+	 * model file, native memory exhausted - and a failure must not take the
+	 * whole catalogue search down with a 500. Degrading to keyword-only search
+	 * keeps the shop usable, just less clever.
 	 */
 	private float[] embedQueryOrNull(String text) {
 		try {

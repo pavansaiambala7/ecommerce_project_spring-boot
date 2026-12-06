@@ -12,7 +12,7 @@ Search lives in `product-service` (the microservices split is done). Branch: `se
 |---|---|
 | 1. Evaluation harness and baseline | done |
 | 2. Known search bugs | done |
-| 3. Local embedding model | not started |
+| 3. Local embedding model | done |
 | 4. Query understanding | not started |
 | 5. Retrieval | not started |
 | 6. Ranking | not started |
@@ -65,6 +65,36 @@ first against the unchanged code: 8 of the 9 tests failed there.
    `app.search.max-vector-distance`. Default margin 0.10 for now; tuned in Phase 3, because no
    vector model could run in Phase 2 (Gemini quota).
 
+## Phase 3: local embedding model
+
+- Gemini is out of search entirely: `SearchEmbedder` (interface), `OnnxSearchEmbedder`,
+  `CachingSearchEmbedder` (Caffeine, 10,000 query vectors, 24 h), `SearchEmbedderConfig` (loads
+  and warms the model at startup). Gemini remains for the chat assistant only; search runs with
+  no `GEMINI_API_KEY`.
+- Column `vector(384)`, HNSW `m = 16, ef_construction = 128`. `EmbeddingColumn` resizes an
+  existing 768-wide column and records the model that wrote the vectors as the column's comment:
+  bge and e5 are both 384 wide, so a width check alone would have mixed them silently.
+- `EmbeddingJobService` rewritten: batches of 256, three tries per batch, products/second in its
+  status (shown on the admin catalogue page instead of the Gemini quota banner).
+- **Winner: multilingual-e5-small (quantized).** Higher tuning NDCG@10 than bge with or without
+  the query instruction, at every cutoff where it still finds nothing for nonsense queries as
+  often as keyword search (sweep in SEARCH_RESULTS.md). Its files are not in a jar: the image
+  downloads them at build time, pinned to revision `761b726` and checked by SHA-256;
+  `tools/fetch-e5-model.sh` does the same for local runs. Tests use bge (in its jar).
+- Cutoffs, tuned on the tuning queries only: max vector distance 0.16 for e5 (0.35 for bge),
+  margin 0.10 (flat between 0.06 and 1.0, so it is not doing much once the maximum is right).
+- **Found while measuring: generic plans.** From about the tenth run of the same statement the
+  JDBC driver's server-side prepare let Postgres switch the search to a generic plan, which cannot
+  fold the `CAST(:x) IS NULL OR ...` filters and took ~250 ms instead of ~8 ms. Search and facets
+  now `SET LOCAL plan_cache_mode = force_custom_plan`. Not measured on `main`'s hybrid
+  statement, which needs Gemini vectors; its keyword-only statement did not show it.
+- The harness now vacuums and analyses after each bulk load or re-embedding, so timings are not
+  of autovacuum.
+- **Found while checking the image: Product would not start without `GEMINI_API_KEY`**, because
+  the Gemini chat client refuses a blank key when it is built. With no key the chat model is now a
+  stand-in that fails per message, which the assistant already answers from search results.
+  Verified in the container: it starts, and search answers with no key set (`GeminiConfigTest`).
+
 ## Questions for the owner
 
 1. **Please review the draft judgments.** `product-service/src/test/resources/search-eval/queries.json`
@@ -72,3 +102,11 @@ first against the unchanged code: 8 of the 9 tests failed there.
    `product-service/tools/draft_judgments.py`. Correct the rules (or the JSON), re-run the script
    and the evaluation, and change the status to `reviewed`. Every number in SEARCH_RESULTS.md was
    measured against the draft.
+2. **e5 or bge on a 4 GB host?** The Product container measured 1.23 GiB with e5 and 676 MiB
+   with bge; the whole stack with e5 used 3.08 GiB of the t3.medium's 4 GB, with almost no data
+   and before the embedding job's peak (not measured). e5 is the default because it measured
+   better (holdout NDCG@10 0.652 against 0.558). If the host runs short, set
+   `SEARCH_EMBEDDING_MODEL=bge-small-en-v1.5-q` and `SEARCH_MAX_VECTOR_DISTANCE=0.35` on Product
+   and run the embedding job (2-3 minutes per 50,000 products here); the other way out is a
+   larger instance. Much of e5's lead is on typos, which Phase 4's spell correction also targets,
+   so the two are compared again after Phase 4.

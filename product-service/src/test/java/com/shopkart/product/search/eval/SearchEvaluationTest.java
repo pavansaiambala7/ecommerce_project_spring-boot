@@ -26,8 +26,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
 
 import com.shopkart.product.ai.CatalogueSearchService;
 import com.shopkart.product.ai.EmbeddingJobService;
@@ -35,6 +33,10 @@ import com.shopkart.product.ai.EmbeddingService;
 import com.shopkart.product.catalogue.CatalogueImportService;
 import com.shopkart.product.dto.CatalogueQuery;
 import com.shopkart.product.dto.ProductResponse;
+import com.shopkart.product.search.SearchProperties;
+import com.shopkart.product.search.embedding.CachingSearchEmbedder;
+import com.shopkart.product.search.embedding.SearchEmbedder;
+import com.shopkart.product.search.embedding.SearchEmbedderConfig;
 import com.shopkart.support.PostgresTestBase;
 
 /**
@@ -45,10 +47,15 @@ import com.shopkart.support.PostgresTestBase;
  * {@code ./mvnw -pl common,product-service verify -Peval}. Reports land in
  * {@code product-service/target/search-eval/}.
  *
- * <p>Variants are chosen with {@code -Dsearch.eval.variants=keyword,gemini}.
- * The Gemini variant needs {@code GEMINI_API_KEY}; its product vectors are
- * cached under {@code target/search-eval/cache} so a second run does not spend
- * five thousand embedding calls again.
+ * <p>System properties:
+ * <ul>
+ * <li>{@code search.eval.variants} - comma-separated: {@code keyword} (no
+ * vectors), {@code bge}, {@code bge+instruction}, {@code e5}</li>
+ * <li>{@code search.eval.margins} - vector margins to sweep on the tuning
+ * queries for every vector variant, e.g. {@code 0.02,0.05,0.1}</li>
+ * <li>{@code search.eval.latency} - false skips the 50,000-product benchmark</li>
+ * <li>{@code search.eval.e5-dir} - where the e5 ONNX export lives</li>
+ * </ul>
  */
 @Tag("eval")
 @SpringBootTest
@@ -57,14 +64,15 @@ import com.shopkart.support.PostgresTestBase;
 class SearchEvaluationTest extends PostgresTestBase {
 
 	private static final Path OUT = Path.of("target", "search-eval");
-	private static final String GEMINI_KEY = System.getenv("GEMINI_API_KEY");
 
-	@DynamicPropertySource
-	static void geminiKey(DynamicPropertyRegistry registry) {
-		if (GEMINI_KEY != null && !GEMINI_KEY.isBlank()) {
-			registry.add("gemini.api.key", () -> GEMINI_KEY);
-		}
-	}
+	/**
+	 * Each model's absolute vector cutoff, as tuned in Phase 3 on the tuning
+	 * queries (sweep.md) and documented beside app.search.max-vector-distance.
+	 * Distances are not comparable across models, so every variant is measured
+	 * at its own.
+	 */
+	private static final Map<String, Double> TUNED_MAX_DISTANCE = Map.of(
+			"bge", 0.35, "bge+instruction", 0.35, "e5", 0.16);
 
 	/** Field injection: a spy has no constructor equivalent (see junit-platform.properties). */
 	@SpyBean
@@ -73,13 +81,23 @@ class SearchEvaluationTest extends PostgresTestBase {
 	private final CatalogueSearchService search;
 	private final CatalogueImportService importer;
 	private final EmbeddingJobService embeddingJob;
+	private final CachingSearchEmbedder embedder;
+	private final SearchProperties settings;
 	private final JdbcTemplate jdbc;
 
+	/** The model whose product vectors are in the database now, so a variant reuses them when it can. */
+	private String documentsEmbeddedWith;
+	private final Map<String, SearchEmbedder> models = new HashMap<>();
+	private final Map<String, Object> notes = new LinkedHashMap<>();
+
 	SearchEvaluationTest(CatalogueSearchService search, CatalogueImportService importer,
-			EmbeddingJobService embeddingJob, JdbcTemplate jdbc) {
+			EmbeddingJobService embeddingJob, CachingSearchEmbedder embedder, SearchProperties settings,
+			JdbcTemplate jdbc) {
 		this.search = search;
 		this.importer = importer;
 		this.embeddingJob = embeddingJob;
+		this.embedder = embedder;
+		this.settings = settings;
 		this.jdbc = jdbc;
 	}
 
@@ -88,26 +106,71 @@ class SearchEvaluationTest extends PostgresTestBase {
 	void quality() throws Exception {
 		loadCatalogue("catalogue-5k.csv.gz");
 		List<JudgedQuery> queries = JudgedQuery.load();
-		SearchEvaluator evaluator = new SearchEvaluator(queries);
 		Map<Integer, String> externalIds = externalIds();
 
 		List<SearchEvaluator.VariantResult> results = new ArrayList<>();
+		StringBuilder sweep = new StringBuilder("# Vector margin sweep (tuning queries only)\n\n");
 		for (String variant : variants()) {
 			if (!prepare(variant, "5k")) {
 				continue;
 			}
-			results.add(evaluator.run(variant, q -> run(q, externalIds)));
+			if (!variant.equals("keyword")) {
+				sweepMargins(variant, queries, externalIds, sweep);
+			}
+			results.add(new SearchEvaluator(queries).run(variant, q -> run(q, externalIds)));
 		}
-		Map<String, Object> extra = new LinkedHashMap<>();
-		extra.put("catalogue", productCount() + " products (catalogue-5k.csv.gz)");
-		extra.put("run at", Instant.now().toString());
-		SearchEvaluator.write(OUT, "Search quality", results, extra);
+		notes.put("catalogue", productCount() + " products (catalogue-5k.csv.gz)");
+		notes.put("vector margin", settings.getVectorMargin());
+		notes.put("max vector distance", TUNED_MAX_DISTANCE);
+		notes.put("run at", Instant.now().toString());
+		SearchEvaluator.write(OUT, "Search quality", results, notes);
+		Files.writeString(OUT.resolve("sweep.md"), sweep);
+	}
+
+	/**
+	 * The margin is tuned on the tuning queries alone; the holdout queries never
+	 * influence a setting. Each margin's tuning NDCG@10 goes into sweep.md, and
+	 * the configured margin is restored afterwards.
+	 */
+	private void sweepMargins(String variant, List<JudgedQuery> queries, Map<Integer, String> externalIds,
+			StringBuilder out) throws Exception {
+		String spec = System.getProperty("search.eval.margins", "");
+		if (spec.isBlank()) {
+			return;
+		}
+		List<JudgedQuery> tuning = queries.stream().filter(q -> q.split().equals("tuning")).toList();
+		double configured = settings.getVectorMargin();
+		double configuredCeiling = settings.getMaxVectorDistance();
+		String[] ceilings = System.getProperty("search.eval.ceilings", String.valueOf(configuredCeiling)).split(",");
+		out.append("## ").append(variant)
+				.append("\n\n| ceiling | margin | tuning NDCG@10 | tuning recall@10 | zero-result | nothing found |\n")
+				.append("|---|---|---|---|---|---|\n");
+		for (String c : ceilings) {
+			settings.setMaxVectorDistance(Double.parseDouble(c));
+			for (String m : spec.split(",")) {
+				settings.setVectorMargin(Double.parseDouble(m));
+				var summary = new SearchEvaluator(tuning).run(variant, q -> run(q, externalIds)).groups().get("all");
+				out.append(String.format(Locale.ROOT, "| %s | %s | %.3f | %.3f | %.3f | %s |%n", c, m,
+						summary.ndcgAt10(), summary.recallAt10(), summary.zeroResultRate(),
+						summary.nullQueriesEmpty() == null ? "-"
+								: String.format(Locale.ROOT, "%.2f", summary.nullQueriesEmpty())));
+			}
+		}
+		out.append('\n');
+		settings.setVectorMargin(configured);
+		settings.setMaxVectorDistance(configuredCeiling);
 	}
 
 	/**
 	 * 1,000 searches against 50,000 products after 100 warm-up searches, cycling
 	 * through the judged queries. Server-side time: the service call, without
 	 * HTTP, which is what the latency budget is defined on.
+	 *
+	 * <p>Measured twice for vector variants. The 50 queries repeat, so with the
+	 * query-vector cache every search after the first round skips the model;
+	 * "uncached" empties the cache before every search, so each one pays for
+	 * embedding its query - the cost of a query nobody has typed today. The
+	 * budget is judged on the uncached figure.
 	 */
 	@Test
 	@Order(2)
@@ -116,34 +179,47 @@ class SearchEvaluationTest extends PostgresTestBase {
 			return;
 		}
 		loadCatalogue("catalogue-50k.csv.gz");
+		documentsEmbeddedWith = null;
 		List<JudgedQuery> queries = JudgedQuery.load();
 		Map<Integer, String> externalIds = externalIds();
 
 		StringBuilder md = new StringBuilder("# Search latency\n\n");
 		md.append("- catalogue: ").append(productCount()).append(" products (catalogue-50k.csv.gz)\n");
 		md.append("- 100 warm-up searches, then 1,000 measured, cycling the 50 judged queries\n\n");
-		md.append("| variant | p50 ms | p95 ms | p99 ms | max ms |\n|---|---|---|---|---|\n");
+		md.append("| variant | query cache | p50 ms | p95 ms | p99 ms | max ms |\n|---|---|---|---|---|---|\n");
 		Map<String, Object> json = new LinkedHashMap<>();
 		for (String variant : variants()) {
 			if (!prepare(variant, "50k")) {
 				continue;
 			}
-			for (int i = 0; i < 100; i++) {
-				run(queries.get(i % queries.size()).query(), externalIds);
+			for (boolean cached : variant.equals("keyword") ? List.of(true) : List.of(true, false)) {
+				for (int i = 0; i < 100; i++) {
+					run(queries.get(i % queries.size()).query(), externalIds);
+				}
+				List<Double> samples = new ArrayList<>();
+				for (int i = 0; i < 1000; i++) {
+					if (!cached) {
+						embedder.use(embedder.current());
+					}
+					long start = System.nanoTime();
+					run(queries.get(i % queries.size()).query(), externalIds);
+					samples.add((System.nanoTime() - start) / 1_000_000.0);
+				}
+				double p50 = SearchMetrics.percentile(samples, 50);
+				double p95 = SearchMetrics.percentile(samples, 95);
+				double p99 = SearchMetrics.percentile(samples, 99);
+				double max = SearchMetrics.percentile(samples, 100);
+				String mode = variant.equals("keyword") ? "-" : cached ? "warm" : "uncached";
+				md.append(String.format(Locale.ROOT, "| %s | %s | %.1f | %.1f | %.1f | %.1f |%n", variant, mode, p50,
+						p95, p99, max));
+				json.put(variant + "/" + mode, Map.of("p50", p50, "p95", p95, "p99", p99, "max", max));
 			}
-			List<Double> samples = new ArrayList<>();
-			for (int i = 0; i < 1000; i++) {
-				long start = System.nanoTime();
-				run(queries.get(i % queries.size()).query(), externalIds);
-				samples.add((System.nanoTime() - start) / 1_000_000.0);
-			}
-			double p50 = SearchMetrics.percentile(samples, 50);
-			double p95 = SearchMetrics.percentile(samples, 95);
-			double p99 = SearchMetrics.percentile(samples, 99);
-			double max = SearchMetrics.percentile(samples, 100);
-			md.append(String.format(Locale.ROOT, "| %s | %.1f | %.1f | %.1f | %.1f |%n", variant, p50, p95, p99, max));
-			json.put(variant, Map.of("p50", p50, "p95", p95, "p99", p99, "max", max));
 		}
+		md.append("\n");
+		notes.forEach((k, v) -> md.append("- ").append(k).append(": ").append(v).append('\n'));
+		Runtime rt = Runtime.getRuntime();
+		md.append(String.format(Locale.ROOT, "- JVM heap in use after the benchmark: %d MB (max %d MB)%n",
+				(rt.totalMemory() - rt.freeMemory()) / (1024 * 1024), rt.maxMemory() / (1024 * 1024)));
 		Files.createDirectories(OUT);
 		Files.writeString(OUT.resolve("latency.md"), md);
 		new com.fasterxml.jackson.databind.ObjectMapper().writeValue(OUT.resolve("latency.json").toFile(), json);
@@ -152,84 +228,79 @@ class SearchEvaluationTest extends PostgresTestBase {
 	// ------------------------------------------------------------------ variants
 
 	private static List<String> variants() {
-		return List.of(System.getProperty("search.eval.variants", "keyword").split(","));
+		return List.of(System.getProperty("search.eval.variants", "keyword,bge").split(","));
 	}
 
 	/**
-	 * Puts the database and the search service into the state a variant needs.
+	 * Puts the database and the search service into the state a variant needs:
+	 * the right query model, and product vectors from the right document model,
+	 * re-embedding only when the document model changed ("bge" and
+	 * "bge+instruction" share product vectors; only the query side differs).
 	 *
-	 * @return false when the variant cannot run here (no key), so it is skipped
-	 *         and says so in the log rather than reporting numbers it did not measure
+	 * @return false when the variant cannot run here, so it is skipped and says
+	 *         so in the log rather than reporting numbers it did not measure
 	 */
 	private boolean prepare(String variant, String catalogue) throws Exception {
 		Mockito.reset(embeddingService);
-		switch (variant) {
-			case "keyword" -> {
-				// The service's own fallback path: no query vector, keyword ranking only.
-				doThrow(new IllegalStateException("evaluation: keyword only")).when(embeddingService)
-						.embedQuery(anyString());
-				return true;
-			}
-			case "gemini" -> {
-				if (GEMINI_KEY == null || GEMINI_KEY.isBlank()) {
-					System.out.println("[search-eval] GEMINI_API_KEY not set; skipping the gemini variant");
-					return false;
-				}
-				if ("50k".equals(catalogue)) {
-					// Fifty thousand Gemini embeddings is hours on a rate-limited
-					// key; the Gemini latency is reported from the 5k quality run.
-					System.out.println("[search-eval] gemini is not run at 50k; see the quality report's latency");
-					return false;
-				}
-				return embedWithCache("gemini-" + catalogue);
-			}
-			default -> throw new IllegalArgumentException("Unknown variant " + variant);
+		settings.setMaxVectorDistance(TUNED_MAX_DISTANCE.getOrDefault(variant, settings.getMaxVectorDistance()));
+		if (variant.equals("keyword")) {
+			// The service's own fallback path: no query vector, keyword ranking only.
+			doThrow(new IllegalStateException("evaluation: keyword only")).when(embeddingService)
+					.embedQuery(anyString());
+			return true;
 		}
-	}
-
-	/**
-	 * Loads cached vectors if they cover the catalogue; otherwise embeds and
-	 * caches them.
-	 *
-	 * @return false when the catalogue could not be fully embedded (a quota ran
-	 *         out): a variant measured on part of the catalogue would not be
-	 *         comparable, so it is skipped
-	 */
-	private boolean embedWithCache(String cacheName) throws Exception {
-		Path cache = OUT.resolve("cache").resolve(cacheName + ".tsv");
-		if (Files.exists(cache)) {
-			List<Object[]> rows = new ArrayList<>();
-			for (String line : Files.readAllLines(cache)) {
-				int tab = line.indexOf('\t');
-				rows.add(new Object[] { line.substring(tab + 1), line.substring(0, tab) });
-			}
-			jdbc.batchUpdate("UPDATE product SET embedding = CAST(? AS vector) WHERE external_id = ?", rows);
+		SearchEmbedder model = model(variant);
+		if (model == null) {
+			return false;
 		}
-		if (missingEmbeddings() > 0) {
+		embedder.use(model);
+		String documentModel = variant.equals("bge+instruction") ? "bge" : variant;
+		if (!documentModel.equals(documentsEmbeddedWith)) {
+			jdbc.update("UPDATE product SET embedding = NULL");
 			Instant start = Instant.now();
 			embeddingJob.start(false);
 			while (embeddingJob.status().state() == EmbeddingJobService.State.RUNNING) {
-				// A quota that has run out for the day shows as one backoff
-				// after another; stop rather than wait hours for the job to give up.
-				if (embeddingJob.status().backoffSeconds() >= 120) {
-					embeddingJob.stop();
-				}
-				Thread.sleep(2000);
+				Thread.sleep(250);
 			}
-			System.out.printf("[search-eval] embedding job %s in %s, %d still missing%n",
-					embeddingJob.status().state(), Duration.between(start, Instant.now()), missingEmbeddings());
-			Files.createDirectories(cache.getParent());
-			List<String> lines = jdbc.query(
-					"SELECT external_id, embedding::text FROM product WHERE embedding IS NOT NULL",
-					(rs, n) -> rs.getString(1) + "\t" + rs.getString(2));
-			Files.write(cache, lines);
-		}
-		if (missingEmbeddings() > 0) {
-			System.out.printf("[search-eval] %d products have no vector (%s); skipping this variant%n",
-					missingEmbeddings(), embeddingJob.status().lastError());
-			return false;
+			Duration took = Duration.between(start, Instant.now());
+			EmbeddingJobService.Status status = embeddingJob.status();
+			notes.put("embedding " + catalogue + " with " + model.name(), String.format(Locale.ROOT,
+					"%d products in %.1f s (%.0f/s), %d skipped", status.embedded(), took.toMillis() / 1000.0,
+					status.embedded() / Math.max(0.001, took.toMillis() / 1000.0), status.skipped()));
+			if (status.remaining() > 0) {
+				System.out.printf("[search-eval] %d products have no vector (%s); skipping %s%n", status.remaining(),
+						status.lastError(), variant);
+				return false;
+			}
+			documentsEmbeddedWith = documentModel;
+			settle();
 		}
 		return true;
+	}
+
+	private SearchEmbedder model(String variant) {
+		return models.computeIfAbsent(variant, v -> {
+			long start = System.currentTimeMillis();
+			SearchEmbedder m = switch (v) {
+				case "bge" -> SearchEmbedderConfig.bge(false);
+				case "bge+instruction" -> SearchEmbedderConfig.bge(true);
+				case "e5" -> {
+					Path dir = Path.of(System.getProperty("search.eval.e5-dir",
+							System.getProperty("user.home") + "/.cache/shopkart-models/multilingual-e5-small"));
+					if (!Files.exists(dir.resolve("model_quantized.onnx"))) {
+						System.out.println("[search-eval] no e5 model in " + dir + "; skipping e5");
+						yield null;
+					}
+					yield SearchEmbedderConfig.e5(dir);
+				}
+				default -> throw new IllegalArgumentException("Unknown variant " + v);
+			};
+			if (m != null) {
+				m.embedQuery("warm up");
+				notes.put("load " + m.name(), (System.currentTimeMillis() - start) + " ms");
+			}
+			return m;
+		});
 	}
 
 	// ----------------------------------------------------------------- helpers
@@ -253,6 +324,17 @@ class SearchEvaluationTest extends PostgresTestBase {
 		try (InputStream in = getClass().getResourceAsStream("/search-eval/" + resource)) {
 			importer.importCsv(in);
 		}
+		settle();
+	}
+
+	/**
+	 * Vacuums and analyses the table after a bulk write. Rewriting every row
+	 * leaves a dead copy of each behind and the planner's statistics describing
+	 * the table as it was; autovacuum fixes both a while later, and measuring
+	 * before it has would time the cleanup instead of the search.
+	 */
+	private void settle() {
+		jdbc.execute("VACUUM ANALYZE product");
 	}
 
 	private Map<Integer, String> externalIds() {
@@ -265,11 +347,6 @@ class SearchEvaluationTest extends PostgresTestBase {
 
 	private long productCount() {
 		Long n = jdbc.queryForObject("SELECT count(*) FROM product", Long.class);
-		return n == null ? 0 : n;
-	}
-
-	private long missingEmbeddings() {
-		Long n = jdbc.queryForObject("SELECT count(*) FROM product WHERE embedding IS NULL", Long.class);
 		return n == null ? 0 : n;
 	}
 }

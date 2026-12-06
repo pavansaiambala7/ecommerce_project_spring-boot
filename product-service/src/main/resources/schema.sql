@@ -24,7 +24,9 @@ CREATE TABLE IF NOT EXISTS product (
     quantity     integer,
     weight       integer,
     category_id  integer REFERENCES category (category_id),
-    embedding    vector(768),
+    -- Width of the search model's vectors (bge-small-en-v1.5: 384). An existing
+    -- database created at another width is resized at startup by EmbeddingColumn.
+    embedding    vector(384),
     brand        varchar(120),
     rating       numeric(2, 1),
     rating_count integer DEFAULT 0,
