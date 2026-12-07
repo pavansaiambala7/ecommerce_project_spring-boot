@@ -31,6 +31,7 @@ import com.shopkart.product.ai.CatalogueSearchService;
 import com.shopkart.product.ai.EmbeddingJobService;
 import com.shopkart.product.ai.EmbeddingService;
 import com.shopkart.product.catalogue.CatalogueImportService;
+import com.shopkart.product.catalogue.SuggestionService;
 import com.shopkart.product.dto.CatalogueQuery;
 import com.shopkart.product.dto.ProductResponse;
 import com.shopkart.product.search.SearchProperties;
@@ -90,6 +91,7 @@ class SearchEvaluationTest extends PostgresTestBase {
 	private final CachingSearchEmbedder embedder;
 	private final SearchProperties settings;
 	private final JdbcTemplate jdbc;
+	private final SuggestionService suggestions;
 
 	/** The model whose product vectors are in the database now, so a variant reuses them when it can. */
 	private String documentsEmbeddedWith;
@@ -98,13 +100,14 @@ class SearchEvaluationTest extends PostgresTestBase {
 
 	SearchEvaluationTest(CatalogueSearchService search, CatalogueImportService importer,
 			EmbeddingJobService embeddingJob, CachingSearchEmbedder embedder, SearchProperties settings,
-			JdbcTemplate jdbc) {
+			JdbcTemplate jdbc, SuggestionService suggestions) {
 		this.search = search;
 		this.importer = importer;
 		this.embeddingJob = embeddingJob;
 		this.embedder = embedder;
 		this.settings = settings;
 		this.jdbc = jdbc;
+		this.suggestions = suggestions;
 	}
 
 	@Test
@@ -195,6 +198,45 @@ class SearchEvaluationTest extends PostgresTestBase {
 		md.append("- 100 warm-up searches, then 1,000 measured, cycling the 50 judged queries\n\n");
 		md.append("| variant | query cache | p50 ms | p95 ms | p99 ms | max ms |\n|---|---|---|---|---|---|\n");
 		Map<String, Object> json = new LinkedHashMap<>();
+
+		// Suggestions, as typed: every prefix of every judged query from two
+		// letters on, the way the search box asks for them while typing. Warmed
+		// up with two full passes, alternating with and without a department:
+		// the first thousand calls after a refresh run on a cold cache and
+		// measured several times slower (SEARCH_RESULTS.md, Phase 7). Then
+		// 1,000 measured. Target: p95 under 30 ms.
+		suggestions.refresh();
+		List<String> prefixes = new ArrayList<>();
+		for (JudgedQuery q : queries) {
+			for (int n = 2; n <= q.query().length(); n++) {
+				prefixes.add(q.query().substring(0, n));
+			}
+		}
+		for (int i = 0; i < prefixes.size() * 2; i++) {
+			suggestions.suggest(prefixes.get(i % prefixes.size()), 8, i % 2 == 0 ? null : 33);
+		}
+		List<Double> suggestSamples = new ArrayList<>();
+		for (int i = 0; i < 1000; i++) {
+			long start = System.nanoTime();
+			suggestions.suggest(prefixes.get(i % prefixes.size()), 8);
+			suggestSamples.add((System.nanoTime() - start) / 1_000_000.0);
+		}
+		md.append(String.format(Locale.ROOT, "| suggest | - | %.1f | %.1f | %.1f | %.1f |%n",
+				SearchMetrics.percentile(suggestSamples, 50), SearchMetrics.percentile(suggestSamples, 95),
+				SearchMetrics.percentile(suggestSamples, 99), SearchMetrics.percentile(suggestSamples, 100)));
+		json.put("suggest", Map.of("p50", SearchMetrics.percentile(suggestSamples, 50), "p95",
+				SearchMetrics.percentile(suggestSamples, 95)));
+		// The same while browsing a department (Fashion, which has three
+		// sub-departments), which adds the department-word ranking.
+		List<Double> contextSamples = new ArrayList<>();
+		for (int i = 0; i < 1000; i++) {
+			long start = System.nanoTime();
+			suggestions.suggest(prefixes.get(i % prefixes.size()), 8, 33);
+			contextSamples.add((System.nanoTime() - start) / 1_000_000.0);
+		}
+		md.append(String.format(Locale.ROOT, "| suggest, in a department | - | %.1f | %.1f | %.1f | %.1f |%n",
+				SearchMetrics.percentile(contextSamples, 50), SearchMetrics.percentile(contextSamples, 95),
+				SearchMetrics.percentile(contextSamples, 99), SearchMetrics.percentile(contextSamples, 100)));
 		for (String variant : variants()) {
 			if (!prepare(variant, "50k")) {
 				continue;

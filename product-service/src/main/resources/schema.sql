@@ -182,3 +182,26 @@ CREATE TABLE IF NOT EXISTS product_signal (
     in_stock     real NOT NULL DEFAULT 0,
     refreshed_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- What shoppers search for, for "popular searches" in the search box. One row
+-- per normalised query; counts are batched in memory and written every few
+-- seconds (SearchQueryLog), so a search never waits on this table. Only
+-- queries that found something are offered back, and only once enough
+-- searches stand behind them that no single person's query is shown to others.
+CREATE TABLE IF NOT EXISTS search_query_stat (
+    query        varchar(60) PRIMARY KEY,
+    searches     bigint    NOT NULL DEFAULT 0,
+    last_results bigint    NOT NULL DEFAULT 0,
+    last_seen    timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_search_query_stat_prefix ON search_query_stat (query text_pattern_ops);
+
+-- How many products in each department use a word in their name, so
+-- suggestions typed while browsing a department can favour its own words.
+-- Rebuilt with the suggestions.
+CREATE TABLE IF NOT EXISTS search_term_category (
+    term        varchar(80) NOT NULL,
+    category_id integer     NOT NULL,
+    hits        integer     NOT NULL,
+    PRIMARY KEY (term, category_id)
+);

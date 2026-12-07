@@ -154,3 +154,19 @@ weighted fusion. Settings chosen on the tuning queries, one at a time:
   p99 39.7 ms; warm p95 27.1 ms; keyword-only p95 16.5 ms. This is the first quiet-machine figure
   since Phase 3 and covers everything added in Phases 4 to 6: from 17.1 ms (bge, Phase 3) to 28.9
   ms, within the 150 ms budget.
+
+**Phase 7, autocomplete.** Not part of the judged-query quality (no row in the table above): the
+suggestions are measured for speed. Every prefix of every judged query from two letters on, at
+50,000 products, after a warm-up of two full passes; 1,000 calls measured:
+
+| suggestions | p50 ms | p95 ms | p99 ms | max ms |
+|---|---|---|---|---|
+| typed | 2.4 | 3.2 | 3.8 | 6.0 |
+| typed while browsing a department | 2.3 | 2.8 | 3.4 | 4.3 |
+
+- Target p95 under 30 ms: met. With the first version's warm-up of only 100 calls, the plain
+  case measured p95 19.6 ms: the first thousand or so calls after a refresh run against a cold
+  cache. Still under target, and the reason the warm-up is now two full passes.
+- Popular searches, recent searches and the department ranking are covered by
+  `SuggestionIntegrationTest`, `RecentSearchesTest` and `ApiAuthorizationTest`; their usefulness
+  can only be measured online (Phase 9).

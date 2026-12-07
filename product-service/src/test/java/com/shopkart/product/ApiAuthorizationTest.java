@@ -163,6 +163,14 @@ class ApiAuthorizationTest extends PostgresTestBase {
 	// ---------------------------------------------------------------------
 
 	@Test
+	void anonymous_hasNoRecentSearches() throws Exception {
+		mockMvc.perform(get("/api/search/recent"))
+				.andExpect(status().isUnauthorized());
+		mockMvc.perform(delete("/api/search/recent"))
+				.andExpect(status().isUnauthorized());
+	}
+
+	@Test
 	void anonymous_cannotEditSynonyms() throws Exception {
 		mockMvc.perform(post("/api/admin/search/synonyms")
 				.contentType(MediaType.APPLICATION_JSON)

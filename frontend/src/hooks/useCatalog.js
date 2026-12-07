@@ -97,7 +97,9 @@ export function useProductSearch(params) {
     setLoading(true);
     setError(null);
     api
-      .get(`/api/products/search?${queryString}`, { auth: false })
+      // Signed in, the token goes along so the search is kept in the shopper's
+      // own recent searches; the endpoint is public either way.
+      .get(`/api/products/search?${queryString}`, { retryOn401: false })
       .then((data) => active && setPage(data))
       .catch((err) => active && setError(err))
       .finally(() => active && setLoading(false));

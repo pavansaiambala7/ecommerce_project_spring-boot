@@ -56,9 +56,15 @@ class ProductApiControllerTest {
     @MockBean
     private com.shopkart.product.catalogue.SuggestionService suggestionService;
 
+    @MockBean
+    private com.shopkart.product.search.suggest.SearchQueryLog queryLog;
+
+    @MockBean
+    private com.shopkart.product.search.suggest.RecentSearches recentSearches;
+
     @Test
     void suggest_shouldReturnCompletionsForTheTypedPrefix() throws Exception {
-        org.mockito.Mockito.when(suggestionService.suggest("ap", 8)).thenReturn(java.util.List.of(
+        org.mockito.Mockito.when(suggestionService.suggest("ap", 8, null)).thenReturn(java.util.List.of(
                 new com.shopkart.product.dto.SuggestionResponse("apple", null, null),
                 new com.shopkart.product.dto.SuggestionResponse("apples", null, null)));
 

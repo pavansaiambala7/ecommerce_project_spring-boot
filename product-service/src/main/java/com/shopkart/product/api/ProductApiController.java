@@ -10,6 +10,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -20,7 +21,10 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.shopkart.product.ai.CatalogueSearchService;
+import com.shopkart.common.security.CurrentUser;
 import com.shopkart.product.catalogue.SuggestionService;
+import com.shopkart.product.search.suggest.RecentSearches;
+import com.shopkart.product.search.suggest.SearchQueryLog;
 import com.shopkart.common.api.ApiResponse;
 import com.shopkart.product.dto.CatalogueQuery;
 import com.shopkart.product.dto.ProductRequest;
@@ -48,24 +52,32 @@ public class ProductApiController {
     private final categoryService categoryService;
     private final CatalogueSearchService catalogueSearchService;
     private final SuggestionService suggestionService;
+    private final SearchQueryLog queryLog;
+    private final RecentSearches recentSearches;
 
     public ProductApiController(productService productService, categoryService categoryService,
-            CatalogueSearchService catalogueSearchService, SuggestionService suggestionService) {
+            CatalogueSearchService catalogueSearchService, SuggestionService suggestionService,
+            SearchQueryLog queryLog, RecentSearches recentSearches) {
         this.productService = productService;
         this.categoryService = categoryService;
         this.catalogueSearchService = catalogueSearchService;
         this.suggestionService = suggestionService;
+        this.queryLog = queryLog;
+        this.recentSearches = recentSearches;
     }
 
     /**
      * Search-as-you-type completions for the search box. Public and cheap: it
      * reads a precomputed vocabulary, never embeds anything.
+     *
+     * @param categoryId the department being browsed, whose own words rank first
      */
     @GetMapping("/suggest")
     public ResponseEntity<ApiResponse<List<SuggestionResponse>>> suggest(
             @RequestParam(defaultValue = "") String q,
-            @RequestParam(defaultValue = "8") int limit) {
-        return ResponseEntity.ok(ApiResponse.success(suggestionService.suggest(q, limit)));
+            @RequestParam(defaultValue = "8") int limit,
+            @RequestParam(required = false) Integer categoryId) {
+        return ResponseEntity.ok(ApiResponse.success(suggestionService.suggest(q, limit, categoryId)));
     }
 
     /**
@@ -103,7 +115,8 @@ public class ProductApiController {
             @RequestParam(required = false) Integer minDiscount,
             @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "24") int size) {
+            @RequestParam(defaultValue = "24") int size,
+            @AuthenticationPrincipal CurrentUser principal) {
 
         if (page < 0) {
             throw new BusinessRuleException("page must not be negative.");
@@ -130,7 +143,16 @@ public class ProductApiController {
         query.setPage(page);
         query.setSize(size);
 
-        return ResponseEntity.ok(ApiResponse.success(catalogueSearchService.search(query)));
+        CatalogueSearchService.Page result = catalogueSearchService.search(query);
+        // A new search, not paging through one: counted for popular searches
+        // and kept in the shopper's own recent searches.
+        if (q != null && !q.isBlank() && page == 0) {
+            queryLog.record(q, result.totalItems());
+            if (principal != null) {
+                recentSearches.record(principal.id(), q);
+            }
+        }
+        return ResponseEntity.ok(ApiResponse.success(result));
     }
 
     /** Category counts and price range for the current filters, for the sidebar. */

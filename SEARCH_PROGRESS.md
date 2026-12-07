@@ -16,7 +16,7 @@ Search lives in `product-service` (the microservices split is done). Branch: `se
 | 4. Query understanding | done |
 | 5. Retrieval | done |
 | 6. Ranking | done |
-| 7. Autocomplete | not started |
+| 7. Autocomplete | done |
 | 8. Personalisation | not started |
 | 9. Online measurement | not started |
 | 10. Documentation | not started |
@@ -167,6 +167,26 @@ returns a `ParsedQuery` with every rule that fired (logged at debug).
 - **Cross-encoder re-ranking was not built.** It needs a second model (a MiniLM cross-encoder
   export) whose cost per page on this CPU is unmeasured; it would go in behind a flag and only on
   the first page. Left as a next step.
+
+## Phase 7: autocomplete
+
+- **Popular searches:** `SearchQueryLog` counts searches in memory and writes them every 5 s to
+  `search_query_stat`. Offered (marked `"kind": "popular"`, at most 3) only when searched at least
+  `app.search.popular-min-searches` (5) times and the last search found something. Anything that
+  looks like an email, phone or card number is never recorded. Note: 5 searches can be one person
+  searching five times; Phase 9's per-session events could raise this to distinct sessions.
+- **Recent searches:** per signed-in user in Redis (8 kept, 90 days), recorded on the first page
+  of a search. `GET /api/search/recent`, `DELETE /api/search/recent` (signed-in only); the search
+  box shows them when focused while empty, with "Clear recent searches". Anonymous shoppers get
+  none on purpose: a shared computer would show one person's searches to the next. Product
+  searches now send the token when there is one, so recent searches can be recorded.
+- **Department context:** `search_term_category` (words of product names per department),
+  rebuilt with the suggestions; `/api/products/suggest?categoryId=` ranks that department's words
+  (and its sub-departments') first. The search box sends the dropdown's department, or the one
+  being browsed.
+- **Typo-tolerant prefixes:** already there (trigram fallback from 4 letters); kept.
+- Debounce stays 150 ms; the client cache is now keyed by department too.
+- Speed: p95 3.2 ms (2.8 ms in a department) at 50,000 products, target 30 ms.
 
 ## Questions for the owner
 

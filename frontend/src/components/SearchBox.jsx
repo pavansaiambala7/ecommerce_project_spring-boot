@@ -9,8 +9,11 @@ import Paper from '@mui/material/Paper';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import CategoryOutlinedIcon from '@mui/icons-material/CategoryOutlined';
+import HistoryIcon from '@mui/icons-material/History';
 import SearchIcon from '@mui/icons-material/Search';
+import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import { api } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { browseLink, useCategoryTree } from '../hooks/useCatalog';
 
 // Suggestions already fetched this session, by prefix. Backspacing over "appl"
@@ -20,17 +23,31 @@ const suggestionCache = new Map();
 /** Waits for a pause in typing, so "apple" is one request rather than five. */
 const DEBOUNCE_MS = 150;
 
+/** The last item under recent searches: forgets them, on the server. */
+const CLEAR_RECENT = { text: 'Clear recent searches', kind: 'clear' };
+
+function SuggestionIcon({ option }) {
+  const sx = { color: 'text.disabled' };
+  if (option.categoryId) return <CategoryOutlinedIcon fontSize="small" sx={sx} />;
+  if (option.kind === 'recent') return <HistoryIcon fontSize="small" sx={sx} />;
+  if (option.kind === 'popular') return <TrendingUpIcon fontSize="small" sx={sx} />;
+  return <SearchIcon fontSize="small" sx={sx} />;
+}
+
 /** Bolds the part of a suggestion the shopper has not typed yet. */
 function Suggestion({ option, typed }) {
+  if (option.kind === 'clear') {
+    return (
+      <Typography variant="body2" color="primary.main" sx={{ width: '100%', textAlign: 'right' }}>
+        {option.text}
+      </Typography>
+    );
+  }
   const prefix = typed.toLowerCase();
   const matches = prefix && option.text.startsWith(prefix);
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, width: '100%' }}>
-      {option.categoryId ? (
-        <CategoryOutlinedIcon fontSize="small" sx={{ color: 'text.disabled' }} />
-      ) : (
-        <SearchIcon fontSize="small" sx={{ color: 'text.disabled' }} />
-      )}
+      <SuggestionIcon option={option} />
       <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }} noWrap>
         {matches ? (
           <>
@@ -54,6 +71,7 @@ export default function SearchBox() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { tree } = useCategoryTree();
+  const { isAuthenticated } = useAuth();
 
   const [term, setTerm] = useState(searchParams.get('q') ?? '');
   const [scope, setScope] = useState('');
@@ -61,6 +79,10 @@ export default function SearchBox() {
 
   // A slow answer for "ap" must not overwrite the answer for "apple".
   const requestRef = useRef(null);
+
+  // The department in the dropdown, or the one being browsed: its own words
+  // are suggested first.
+  const context = scope || searchParams.get('categoryId') || '';
 
   useEffect(() => {
     setTerm(searchParams.get('q') ?? '');
@@ -72,8 +94,9 @@ export default function SearchBox() {
       setOptions([]);
       return undefined;
     }
-    if (suggestionCache.has(typed)) {
-      setOptions(suggestionCache.get(typed));
+    const key = `${context}|${typed}`;
+    if (suggestionCache.has(key)) {
+      setOptions(suggestionCache.get(key));
       return undefined;
     }
 
@@ -83,12 +106,12 @@ export default function SearchBox() {
 
     const timer = setTimeout(() => {
       api
-        .get(`/api/products/suggest?q=${encodeURIComponent(typed)}&limit=10`, {
-          auth: false,
-          signal: controller.signal,
-        })
+        .get(
+          `/api/products/suggest?q=${encodeURIComponent(typed)}&limit=10${context ? `&categoryId=${context}` : ''}`,
+          { auth: false, signal: controller.signal },
+        )
         .then((list) => {
-          suggestionCache.set(typed, list ?? []);
+          suggestionCache.set(key, list ?? []);
           setOptions(list ?? []);
         })
         .catch(() => {
@@ -100,7 +123,21 @@ export default function SearchBox() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [term]);
+  }, [term, context]);
+
+  /** The shopper's own recent searches, when the box is focused while still empty. */
+  function showRecent() {
+    if (!isAuthenticated || term.trim()) return;
+    api
+      .get('/api/search/recent')
+      .then((list) => {
+        const recent = (list ?? []).map((text) => ({ text, kind: 'recent' }));
+        setOptions(recent.length ? [...recent, CLEAR_RECENT] : []);
+      })
+      .catch(() => {
+        /* No recent searches is a fine fallback. */
+      });
+  }
 
   const departments = useMemo(() => tree.filter((d) => d.featured || d.children.length > 0), [tree]);
 
@@ -110,6 +147,15 @@ export default function SearchBox() {
 
   function choose(option) {
     if (!option) return;
+    if (option.kind === 'clear') {
+      api
+        .del('/api/search/recent')
+        .then(() => setOptions([]))
+        .catch(() => {
+          /* Left showing, so the shopper can see it did not clear and try again. */
+        });
+      return;
+    }
     if (typeof option === 'string') {
       runSearch(option);
     } else if (option.categoryId) {
@@ -173,6 +219,7 @@ export default function SearchBox() {
         inputValue={term}
         onInputChange={(_event, value, reason) => reason !== 'reset' && setTerm(value)}
         onChange={(_event, value) => choose(value)}
+        onOpen={showRecent}
         getOptionLabel={(option) => (typeof option === 'string' ? option : option.text)}
         isOptionEqualToValue={(a, b) => a.text === b.text && a.categoryId === b.categoryId}
         renderOption={(props, option) => (

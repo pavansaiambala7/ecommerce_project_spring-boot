@@ -7,6 +7,7 @@ import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -38,13 +39,27 @@ public class SuggestionService {
 	/** Below this, similarity matching is noise: two letters resemble everything. */
 	private static final int MIN_FUZZY_LENGTH = 4;
 
-	private final NamedParameterJdbcTemplate jdbc;
+	/** At most this many of the suggestions are other shoppers' popular searches. */
+	static final int MAX_POPULAR = 3;
 
-	public SuggestionService(NamedParameterJdbcTemplate jdbc) {
+	private final NamedParameterJdbcTemplate jdbc;
+	private final int popularMinSearches;
+
+	public SuggestionService(NamedParameterJdbcTemplate jdbc,
+			@Value("${app.search.popular-min-searches:5}") int popularMinSearches) {
 		this.jdbc = jdbc;
+		this.popularMinSearches = popularMinSearches;
 	}
 
 	public List<SuggestionResponse> suggest(String rawQuery, int limit) {
+		return suggest(rawQuery, limit, null);
+	}
+
+	/**
+	 * @param contextCategoryId the department the shopper is browsing, if any:
+	 *                          words its products use rank first
+	 */
+	public List<SuggestionResponse> suggest(String rawQuery, int limit, Integer contextCategoryId) {
 		String q = normalise(rawQuery);
 		int size = Math.min(Math.max(limit, 1), MAX_LIMIT);
 		if (q.isEmpty()) {
@@ -54,6 +69,20 @@ public class SuggestionService {
 		// Keyed by text so a term that is both a brand and a word ("apple")
 		// appears once. Insertion order keeps the ranking.
 		Map<String, SuggestionResponse> results = new LinkedHashMap<>();
+
+		// What other shoppers searched for and found, most searched first. Only
+		// with enough searches behind it that no one person's query is shown to
+		// everyone else, and only queries that found something.
+		jdbc.query("""
+				SELECT query FROM search_query_stat
+				WHERE query LIKE :prefix ESCAPE '\\' AND searches >= :minSearches AND last_results > 0
+				ORDER BY searches DESC, query
+				LIMIT :limit
+				""", new MapSqlParameterSource().addValue("prefix", escapeLike(q) + "%")
+				.addValue("minSearches", popularMinSearches).addValue("limit", Math.min(MAX_POPULAR, size)), rs -> {
+			String term = rs.getString("query");
+			results.putIfAbsent(term, new SuggestionResponse(term, null, null, "popular"));
+		});
 
 		// A department match is offered first: "lap" -> "laptops" should lead to
 		// the department page, not a text search for the word.
@@ -71,11 +100,18 @@ public class SuggestionService {
 				    WHERE t.term LIKE :prefix ESCAPE '\\' AND t.hits > 0
 				    ORDER BY t.term, kind_rank
 				) ranked
-				ORDER BY (category_id IS NOT NULL) DESC, hits DESC, length(term), term
+				ORDER BY (category_id IS NOT NULL) DESC,
+				         EXISTS (SELECT 1 FROM search_term_category tc
+				                 WHERE tc.term = ranked.term
+				                   AND tc.category_id IN (SELECT sub.category_id FROM category sub
+				                                          WHERE sub.category_id = CAST(:context AS integer)
+				                                             OR sub.parent_id = CAST(:context AS integer))) DESC,
+				         hits DESC, length(term), term
 				LIMIT :limit
 				""";
 		MapSqlParameterSource params = new MapSqlParameterSource()
 				.addValue("prefix", escapeLike(q) + "%")
+				.addValue("context", contextCategoryId)
 				.addValue("limit", size);
 		jdbc.query(prefixSql, params, rs -> {
 			String term = rs.getString("term");
@@ -112,6 +148,24 @@ public class SuggestionService {
 	public void refresh() {
 		long start = System.currentTimeMillis();
 		jdbc.getJdbcTemplate().execute("REFRESH MATERIALIZED VIEW CONCURRENTLY search_term");
+		// One statement, so a suggestion request never sees the table empty:
+		// fresh counts are upserted and only rows no longer produced are deleted.
+		// (Deleting everything and inserting again in one WITH fails: both parts
+		// run against the same snapshot, so a re-inserted key still exists.)
+		jdbc.getJdbcTemplate().update("""
+				WITH fresh AS (
+				    SELECT w.w AS term, p.category_id, count(DISTINCT p.product_id)::integer AS hits
+				    FROM product p, LATERAL regexp_split_to_table(lower(p.name), '[^[:alnum:]]+') AS w(w)
+				    WHERE p.category_id IS NOT NULL AND length(w.w) BETWEEN 3 AND 80
+				    GROUP BY w.w, p.category_id
+				), upserted AS (
+				    INSERT INTO search_term_category (term, category_id, hits)
+				    SELECT term, category_id, hits FROM fresh
+				    ON CONFLICT (term, category_id) DO UPDATE SET hits = EXCLUDED.hits
+				)
+				DELETE FROM search_term_category t
+				WHERE NOT EXISTS (SELECT 1 FROM fresh f WHERE f.term = t.term AND f.category_id = t.category_id)
+				""");
 		log.info("Refreshed search suggestions in {} ms", System.currentTimeMillis() - start);
 	}
 
