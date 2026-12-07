@@ -14,7 +14,7 @@ Search lives in `product-service` (the microservices split is done). Branch: `se
 | 2. Known search bugs | done |
 | 3. Local embedding model | done |
 | 4. Query understanding | done |
-| 5. Retrieval | not started |
+| 5. Retrieval | done |
 | 6. Ranking | not started |
 | 7. Autocomplete | not started |
 | 8. Personalisation | not started |
@@ -130,6 +130,22 @@ returns a `ParsedQuery` with every rule that fired (logged at debug).
   queries, so **bge-small is the default again** and the image no longer downloads e5. That also
   answers question 2 below.
 
+## Phase 5: retrieval
+
+- Three candidate lists, each filtered and cut at 200: keyword (tsquery, ts_rank), vector (HNSW,
+  cutoffs from Phase 3) and **trigram** (`word_similarity` of the corrected text to the product
+  name, `<%` on the existing `idx_product_name_trgm`). Fused by **weighted** RRF:
+  weight / (60 + rank) per list. A list with weight 0 is left out of the statement.
+- Tuned on the tuning queries only (sweeps in SEARCH_RESULTS.md): trigram 1.0, vector 1.25,
+  keyword 1.0. `rrfK` had no effect between 20 and 100 and stays 60.
+- **Skipping the vector list for pure model-number queries measured worse** (tuning NDCG@10 0.829
+  without the skip, 0.818 with it), so `app.search.skip-vector-for-codes` is false. Brand-only and
+  department-only queries already skip retrieval altogether since Phase 4: they become filters.
+- **BM25 (`pg_search`) was not built.** It is a ParadeDB extension, and the database image here
+  and in production is `pgvector/pgvector:pg16`, which does not include it. Adding it means a
+  different Postgres image for every service's database, which is an infrastructure decision
+  (question 3).
+
 ## Questions for the owner
 
 1. **Please review the draft judgments.** `product-service/src/test/resources/search-eval/queries.json`
@@ -141,3 +157,7 @@ returns a `ParsedQuery` with every rule that fired (logged at debug).
    understanding was in, and it uses about 550 MB less (Product container: 676 MiB with bge, 1.23
    GiB with e5). The whole stack's memory with bge was not measured on this machine; with e5 it
    was 3.08 GiB of the t3.medium's 4 GB.
+3. **BM25 via ParadeDB `pg_search`?** It needs a Postgres image with the extension (ParadeDB
+   publishes its own; check it carries pgvector 0.8), replacing `pgvector/pgvector:pg16` in both compose files and
+   on EC2. Not done; say if you want it, and it goes in behind `app.search.bm25` like the other
+   lists, kept only if it improves the holdout.

@@ -24,6 +24,7 @@ Machine: Windows 11, 16 logical cores, PostgreSQL 16 + pgvector 0.8.6 in Docker 
 | 3, not kept | keyword + bge-small-en-v1.5 | 0.571 | 0.558 | 0.668 | 0.634 | 0.647 | 0.130 | 0.75 | 10.6 | 17.1 |
 | 4 query understanding | keyword + bge-small + understanding (kept) | 0.671 | 0.735 | 0.829 | 0.800 | 0.856 | 0.043 | 0.75 | 34.5* | 63.6* |
 | 4, not kept | keyword + e5 + understanding | 0.686 | 0.739 | 0.810 | 0.789 | 0.854 | 0.065 | 0.75 | - | - |
+| 5 retrieval | keyword + bge + trigram, weighted RRF (kept) | 0.686 | 0.740 | 0.861 | 0.824 | 0.875 | 0.043 | 0.75 | 40.1* | 78.1* |
 
 ## Notes per row
 
@@ -115,3 +116,23 @@ from the run before it, with identical code and settings.
   run, understanding added 6.4 ms to keyword search's p95 (28.1 to 34.5) and 15.2 ms to bge's
   uncached p95 (48.4 to 63.6). Even so loaded, p95 stays under the 150 ms budget. Phase 5
   re-measures on a quiet machine.
+
+**Phase 5, retrieval.** A third candidate list (trigram word similarity on product names) and
+weighted fusion. Settings chosen on the tuning queries, one at a time:
+
+| setting | values tried (tuning NDCG@10) | chosen |
+|---|---|---|
+| trigram weight | 0: 0.818, 0.25: 0.835, 0.5: 0.836, 1: 0.850, 1.5: 0.847, 2: 0.849 | 1 |
+| vector weight (trigram 1) | 1: 0.850, 1.25: 0.861, 1.5: 0.861, 2: 0.855 | 1.25 |
+| keyword weight (trigram 1) | 0.5: 0.856, 0.75: 0.857, 1: 0.850 | 1 (one change at a time; vector weight moves the same balance) |
+| skip vector for model numbers | off: 0.829, on: 0.818 | off |
+| RRF k | 20: 0.816, 40/60/100: 0.818 | 60 |
+
+- Against Phase 4: holdout recall@10 0.671 to 0.686, holdout NDCG@10 0.735 to 0.740; tuning
+  NDCG@10 0.829 to 0.861. Kept.
+- The trigram list also runs when understanding is off, so the keyword-only rows moved too
+  (keyword-raw all-query NDCG@10 0.541 to 0.589).
+- \* Latency again on a loaded machine: keyword-raw measured p95 31.0 ms in this run (11.0 ms on
+  the quiet Phase 3 run, 28.1 ms in Phase 4's), and embedding ran at 148 products/s (354/s quiet).
+  bge's uncached p95 of 78.1 ms is within the 150 ms budget even so; a quiet-machine figure is
+  still owed.

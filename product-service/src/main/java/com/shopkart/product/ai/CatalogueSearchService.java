@@ -147,11 +147,12 @@ public class CatalogueSearchService {
 	 * The search text as the statements use it: a tsquery expression requiring
 	 * every word, one accepting any word, their parameters, and what to embed.
 	 */
-	private record Matching(String all, String any, Map<String, Object> params, String embedText) {
+	private record Matching(String all, String any, Map<String, Object> params, String embedText,
+			String trigramText, boolean codesOnly) {
 
 		/** The text as typed, with no understanding applied. */
 		static Matching raw(String q) {
-			return new Matching(TSQUERY_ALL, TSQUERY_ANY, Map.of("q", q), q);
+			return new Matching(TSQUERY_ALL, TSQUERY_ANY, Map.of("q", q), q, TextNormaliser.normalise(q), false);
 		}
 
 		/**
@@ -187,7 +188,9 @@ public class CatalogueSearchService {
 				all.add("(" + String.join(" || ", parts) + ")");
 				any.addAll(parts);
 			}
-			return new Matching(String.join(" && ", all), String.join(" || ", any), params, parsed.embedText());
+			boolean codesOnly = groups.stream().allMatch(g -> TextNormaliser.hasDigit(g.get(0)));
+			return new Matching(String.join(" && ", all), String.join(" || ", any), params, parsed.embedText(),
+					parsed.corrected(), codesOnly);
 		}
 	}
 
@@ -264,19 +267,30 @@ public class CatalogueSearchService {
 			return fetchPage(keywordSql(tsquery, orderBy(query.getSort(), false)), params, page, size);
 		}
 
-		float[] queryVector = embedQueryOrNull(matching.embedText());
-		if (queryVector == null) {
+		boolean vectorWanted = settings.getVectorWeight() > 0
+				&& !(settings.isSkipVectorForCodes() && matching.codesOnly());
+		float[] queryVector = vectorWanted ? embedQueryOrNull(matching.embedText()) : null;
+		boolean trigram = settings.getTrigramWeight() > 0 && !matching.trigramText().isBlank();
+		if (queryVector == null && !trigram) {
 			return fetchPage(keywordSql(tsquery, "score DESC, p.product_id"), params, page, size);
 		}
-		params.addValue("queryVector", toVectorLiteral(queryVector))
-				.addValue("pool", settings.getCandidatePool())
+		params.addValue("pool", settings.getCandidatePool())
 				.addValue("rrfK", settings.getRrfK())
-				.addValue("maxDistance", settings.getMaxVectorDistance())
-				.addValue("margin", settings.getVectorMargin())
+				.addValue("keywordWeight", settings.getKeywordWeight())
 				.addValue("predictedCategory", predictedCategory)
 				.addValue("categoryBoost", settings.getCategoryBoost());
-		prepareVectorScan();
-		return fetchPage(hybridSql(tsquery), params, page, size);
+		if (queryVector != null) {
+			params.addValue("queryVector", toVectorLiteral(queryVector))
+					.addValue("vectorWeight", settings.getVectorWeight())
+					.addValue("maxDistance", settings.getMaxVectorDistance())
+					.addValue("margin", settings.getVectorMargin());
+			prepareVectorScan();
+		}
+		if (trigram) {
+			params.addValue("trigramText", matching.trigramText())
+					.addValue("trigramWeight", settings.getTrigramWeight());
+		}
+		return fetchPage(fusedSql(tsquery, queryVector != null, trigram), params, page, size);
 	}
 
 	/**
@@ -515,8 +529,8 @@ public class CatalogueSearchService {
 	// ---------------------------------------------------------------- queries
 
 	/**
-	 * Keyword and vector candidates fused with Reciprocal Rank Fusion, filters
-	 * applied inside each candidate list.
+	 * Keyword, vector and trigram candidates fused with weighted Reciprocal Rank
+	 * Fusion, filters applied inside each candidate list.
 	 *
 	 * <p>Filtering inside matters as much as the fusion. With the filter applied
 	 * after each list's 200-row cut, "laptops" under a category or price filter
@@ -533,13 +547,21 @@ public class CatalogueSearchService {
 	 * <p>The department the query is predicted to be about, if any, adds
 	 * {@code app.search.category-boost} to its products' fused score.
 	 *
-	 * <p>Both lists order by their own score before the LIMIT. The keyword list
+	 * <p>A third, optional list ranks product names by trigram word similarity
+	 * to the corrected text ({@code :trigramText <% name}, answered from the
+	 * name's trigram index). It catches what the other two miss: a fragment of a
+	 * model name, a spelling the corrector left alone. Each list's vote is
+	 * weight / (rrfK + rank), so the lists can count differently - weights are in
+	 * {@link SearchProperties} and were tuned on the tuning queries.
+	 *
+	 * <p>Every list orders by its own score before the LIMIT. The keyword list
 	 * used to cut at 200 with no ORDER BY, so with more than 200 matches it kept
 	 * whichever rows the scan reached first and the best match could be dropped.
 	 * Ties break on product id so a page is stable between requests.
 	 */
-	private String hybridSql(String tsquery) {
-		return """
+	private String fusedSql(String tsquery, boolean vector, boolean trigram) {
+		String filter = filterPredicate(true);
+		StringBuilder sql = new StringBuilder("""
 				WITH lex AS (
 				    SELECT p.product_id,
 				           row_number() OVER (ORDER BY ts_rank(p.search_vector, q.tsq) DESC, p.product_id) AS rank
@@ -547,19 +569,41 @@ public class CatalogueSearchService {
 				    WHERE p.search_vector @@ q.tsq AND %s
 				    ORDER BY ts_rank(p.search_vector, q.tsq) DESC, p.product_id
 				    LIMIT :pool
-				), vec AS (
-				    SELECT product_id, row_number() OVER (ORDER BY distance, product_id) AS rank
-				    FROM (SELECT product_id, distance, min(distance) OVER () AS best
-				          FROM (SELECT p.product_id, p.embedding <=> CAST(:queryVector AS vector) AS distance
-				                FROM product p
-				                WHERE p.embedding IS NOT NULL AND %s
-				                ORDER BY p.embedding <=> CAST(:queryVector AS vector)
-				                LIMIT :pool) nearest) scored
-				    WHERE distance <= :maxDistance AND distance <= best + :margin
-				), fused AS (
-				    SELECT coalesce(lex.product_id, vec.product_id) AS product_id,
-				           coalesce(1.0 / (:rrfK + vec.rank), 0) + coalesce(1.0 / (:rrfK + lex.rank), 0) AS score
-				    FROM lex FULL OUTER JOIN vec ON vec.product_id = lex.product_id
+				)""".formatted(tsquery, filter));
+		StringBuilder lists = new StringBuilder(
+				"SELECT product_id, rank, CAST(:keywordWeight AS double precision) AS weight FROM lex");
+		if (vector) {
+			sql.append("""
+					, vec AS (
+					    SELECT product_id, row_number() OVER (ORDER BY distance, product_id) AS rank
+					    FROM (SELECT product_id, distance, min(distance) OVER () AS best
+					          FROM (SELECT p.product_id, p.embedding <=> CAST(:queryVector AS vector) AS distance
+					                FROM product p
+					                WHERE p.embedding IS NOT NULL AND %s
+					                ORDER BY p.embedding <=> CAST(:queryVector AS vector)
+					                LIMIT :pool) nearest) scored
+					    WHERE distance <= :maxDistance AND distance <= best + :margin
+					)""".formatted(filter));
+			lists.append(" UNION ALL SELECT product_id, rank, CAST(:vectorWeight AS double precision) FROM vec");
+		}
+		if (trigram) {
+			sql.append("""
+					, trg AS (
+					    SELECT p.product_id,
+					           row_number() OVER (ORDER BY word_similarity(:trigramText, p.name) DESC,
+					                                       p.product_id) AS rank
+					    FROM product p
+					    WHERE CAST(:trigramText AS text) <%% p.name AND %s
+					    ORDER BY word_similarity(:trigramText, p.name) DESC, p.product_id
+					    LIMIT :pool
+					)""".formatted(filter));
+			lists.append(" UNION ALL SELECT product_id, rank, CAST(:trigramWeight AS double precision) FROM trg");
+		}
+		sql.append("""
+				, fused AS (
+				    SELECT product_id, sum(weight / (:rrfK + rank)) AS score
+				    FROM (%s) lists
+				    GROUP BY product_id
 				)
 				SELECT %s, f.score + CASE WHEN p.category_id = CAST(:predictedCategory AS integer)
 				                     THEN CAST(:categoryBoost AS double precision) ELSE 0 END AS score,
@@ -569,7 +613,8 @@ public class CatalogueSearchService {
 				LEFT JOIN category c ON c.category_id = p.category_id
 				ORDER BY score DESC, p.product_id
 				LIMIT :limit OFFSET :offset
-				""".formatted(tsquery, filterPredicate(true), filterPredicate(true), PRODUCT_COLUMNS);
+				""".formatted(lists, PRODUCT_COLUMNS));
+		return sql.toString();
 	}
 
 	/**

@@ -322,15 +322,23 @@ class SearchEvaluationTest extends PostgresTestBase {
 	}
 
 	/**
-	 * Sweeps one SearchProperties setting on the tuning queries, as
-	 * {@code search.eval.sweep=name:v1,v2,...}; the value it had is restored.
+	 * Sweeps SearchProperties settings on the tuning queries, one at a time with
+	 * the others at their configured values, as
+	 * {@code search.eval.sweep=name:v1,v2;other:v1,v2}. Each value it had is
+	 * restored.
 	 */
 	private void sweepSetting(String variant, List<JudgedQuery> queries, Map<Integer, String> externalIds,
 			StringBuilder out) throws Exception {
-		String spec = System.getProperty("search.eval.sweep", "");
-		if (spec.isBlank()) {
-			return;
+		String specs = System.getProperty("search.eval.sweep", "");
+		for (String spec : specs.split(";")) {
+			if (!spec.isBlank()) {
+				sweepOne(variant, spec.strip(), queries, externalIds, out);
+			}
 		}
+	}
+
+	private void sweepOne(String variant, String spec, List<JudgedQuery> queries, Map<Integer, String> externalIds,
+			StringBuilder out) throws Exception {
 		String name = spec.substring(0, spec.indexOf(':'));
 		var bean = new org.springframework.beans.BeanWrapperImpl(settings);
 		Object original = bean.getPropertyValue(name);

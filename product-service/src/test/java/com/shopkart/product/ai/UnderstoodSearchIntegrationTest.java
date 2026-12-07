@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
@@ -71,6 +73,8 @@ class UnderstoodSearchIntegrationTest extends PostgresTestBase {
 	void cleanUp() {
 		jdbc.update("DELETE FROM product WHERE external_id LIKE 'und-%'");
 		settings.setUnderstanding(true);
+		settings.setTrigramWeight(0);
+		settings.setSkipVectorForCodes(true);
 		understanding.refresh();
 	}
 
@@ -148,6 +152,31 @@ class UnderstoodSearchIntegrationTest extends PostgresTestBase {
 
 		assertEquals(2, page.totalItems(), "the price is just words now, so the 89,999 phone is back");
 		assertNull(page.correctedQuery());
+	}
+
+	@Test
+	void theTrigramListFindsANameFromAFragment() {
+		// "zentr" is two edits from "zentrix": too far for a five-letter word to
+		// be corrected, and no product has the word. Only the name's trigrams match.
+		assertEquals(0, search.search(query("zentr", q -> { })).totalItems());
+
+		settings.setTrigramWeight(1.0);
+
+		assertEquals(2, search.search(query("zentr", q -> { })).totalItems());
+	}
+
+	@Test
+	void aQueryOfModelNumbersIsNotEmbedded() {
+		search.search(query("128gb", q -> { }));
+
+		verify(embeddingService, never()).embedQuery(anyString());
+	}
+
+	@Test
+	void aQueryWithWordsIsEmbedded() {
+		search.search(query("zentrix galaxy 128gb", q -> { }));
+
+		verify(embeddingService).embedQuery(anyString());
 	}
 
 	private static List<String> names(CatalogueSearchService.Page page) {

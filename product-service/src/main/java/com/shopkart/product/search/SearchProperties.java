@@ -63,6 +63,23 @@ public class SearchProperties {
 	/** The boost applies only when the classifier is at least this sure. */
 	private double categoryMinProbability = 0.5;
 
+	/**
+	 * Weights of the three candidate lists in the fusion: a list's vote for a
+	 * product is weight / (rrfK + rank). 1, 1 and 0 is the unweighted fusion
+	 * of Phases 2 to 4, with no trigram list at all.
+	 */
+	private double keywordWeight = 1.0;
+	private double vectorWeight = 1.25;
+	private double trigramWeight = 1.0;
+
+	/**
+	 * Whether a query made only of model numbers ("iphone15", "128gb") is
+	 * answered from text alone. The reasoning was that an embedding of a code is
+	 * close to every code of the same shape; measured on the tuning queries it
+	 * cost NDCG@10 (0.829 with it off, 0.818 on), so it is off.
+	 */
+	private boolean skipVectorForCodes = false;
+
 	public double getMaxVectorDistance() {
 		return maxVectorDistance;
 	}
@@ -109,6 +126,38 @@ public class SearchProperties {
 
 	public void setCategoryBoost(double categoryBoost) {
 		this.categoryBoost = categoryBoost;
+	}
+
+	public double getKeywordWeight() {
+		return keywordWeight;
+	}
+
+	public void setKeywordWeight(double keywordWeight) {
+		this.keywordWeight = keywordWeight;
+	}
+
+	public double getVectorWeight() {
+		return vectorWeight;
+	}
+
+	public void setVectorWeight(double vectorWeight) {
+		this.vectorWeight = vectorWeight;
+	}
+
+	public double getTrigramWeight() {
+		return trigramWeight;
+	}
+
+	public void setTrigramWeight(double trigramWeight) {
+		this.trigramWeight = trigramWeight;
+	}
+
+	public boolean isSkipVectorForCodes() {
+		return skipVectorForCodes;
+	}
+
+	public void setSkipVectorForCodes(boolean skipVectorForCodes) {
+		this.skipVectorForCodes = skipVectorForCodes;
 	}
 
 	public double getCategoryMinProbability() {
