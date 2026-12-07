@@ -22,6 +22,8 @@ Machine: Windows 11, 16 logical cores, PostgreSQL 16 + pgvector 0.8.6 in Docker 
 | 2 bug fixes | keyword only | 0.450 | 0.470 | 0.572 | 0.541 | 0.584 | 0.196 | 0.75 | 3.9 | 10.2 |
 | 3 local embeddings | keyword + multilingual-e5-small (kept) | 0.671 | 0.652 | 0.692 | 0.680 | 0.756 | 0.109 | 0.75 | 11.0 | 18.4 |
 | 3, not kept | keyword + bge-small-en-v1.5 | 0.571 | 0.558 | 0.668 | 0.634 | 0.647 | 0.130 | 0.75 | 10.6 | 17.1 |
+| 4 query understanding | keyword + bge-small + understanding (kept) | 0.671 | 0.735 | 0.829 | 0.800 | 0.856 | 0.043 | 0.75 | 34.5* | 63.6* |
+| 4, not kept | keyword + e5 + understanding | 0.686 | 0.739 | 0.810 | 0.789 | 0.854 | 0.065 | 0.75 | - | - |
 
 ## Notes per row
 
@@ -85,3 +87,31 @@ search, so each one pays for embedding its query.
   SEARCH_PROGRESS.md.
 - Earlier runs in this phase showed ~240 ms per search: the generic-plan problem described in
   SEARCH_PROGRESS.md, fixed before these numbers were taken.
+
+**Phase 4, query understanding.** Spelling, synonyms, attributes and a department guess before
+retrieval (SEARCH_PROGRESS.md has what each part does). Quality from the final run; the e5 row
+from the run before it, with identical code and settings.
+
+- **Effect on the same model (bge, understanding off and on, same run):** holdout recall@10
+  0.571 to 0.671, holdout NDCG@10 0.558 to 0.735, tuning NDCG@10 0.668 to 0.829. Biggest gains by
+  type: typo 0.190 to 0.886, price 0.370 to 0.822, Hinglish 0.667 to 0.833 ("chappal" via a
+  synonym). Keyword-only search gains too: holdout NDCG@10 0.470 to 0.701.
+- **The model choice changed.** With understanding on, bge leads on the tuning queries (0.829
+  against e5's 0.810), because spelling correction now does what e5's sub-word vocabulary did for
+  typos. By the Phase 3 rule (choose on tuning NDCG@10) bge is the default, and it costs about
+  550 MB less memory. On the holdout the two are level (NDCG@10 0.735 against 0.739, recall@10
+  0.671 against 0.686); the holdout did not take part in the choice.
+- **Against the kept Phase 3 row:** holdout recall@10 0.671 to 0.671 (unchanged), holdout NDCG@10
+  0.652 to 0.735. Both hold or improve, so the phase is kept.
+- **Spelling false positives found on the tuning queries and fixed before the numbers above:**
+  "airline ticket" (should find nothing) was corrected to "airline cricket" and found 21 products;
+  "kurta for diwali" became "kurta for wali". Ordinary English words are now never corrected and
+  words up to six letters get one edit (SEARCH_PROGRESS.md).
+- **Category boost:** swept 0 to 0.05 on the tuning queries; tuning NDCG@10 stayed at 0.807-0.808
+  (e5) and 0.832 (bge) throughout. No value helps, so it is off (0).
+- \* **Latency, read with care.** The 50,000-product run was slowed by other load on this machine:
+  keyword-only search with no understanding, the same code path as the Phase 3 row, measured p95
+  28.1 ms here against 11.0 ms then, and embedding ran at 136 products/s against 354/s. Within the
+  run, understanding added 6.4 ms to keyword search's p95 (28.1 to 34.5) and 15.2 ms to bge's
+  uncached p95 (48.4 to 63.6). Even so loaded, p95 stays under the 150 ms budget. Phase 5
+  re-measures on a quiet machine.

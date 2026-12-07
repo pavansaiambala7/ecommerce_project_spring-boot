@@ -13,7 +13,7 @@ Search lives in `product-service` (the microservices split is done). Branch: `se
 | 1. Evaluation harness and baseline | done |
 | 2. Known search bugs | done |
 | 3. Local embedding model | done |
-| 4. Query understanding | not started |
+| 4. Query understanding | done |
 | 5. Retrieval | not started |
 | 6. Ranking | not started |
 | 7. Autocomplete | not started |
@@ -76,7 +76,8 @@ first against the unchanged code: 8 of the 9 tests failed there.
   bge and e5 are both 384 wide, so a width check alone would have mixed them silently.
 - `EmbeddingJobService` rewritten: batches of 256, three tries per batch, products/second in its
   status (shown on the admin catalogue page instead of the Gemini quota banner).
-- **Winner: multilingual-e5-small (quantized).** Higher tuning NDCG@10 than bge with or without
+- **Phase 3 winner: multilingual-e5-small (quantized)**, replaced by bge in Phase 4 (below).
+  Higher tuning NDCG@10 than bge with or without
   the query instruction, at every cutoff where it still finds nothing for nonsense queries as
   often as keyword search (sweep in SEARCH_RESULTS.md). Its files are not in a jar: the image
   downloads them at build time, pinned to revision `761b726` and checked by SHA-256;
@@ -95,6 +96,40 @@ first against the unchanged code: 8 of the 9 tests failed there.
   stand-in that fails per message, which the assistant already answers from search results.
   Verified in the container: it starts, and search answers with no key set (`GeminiConfigTest`).
 
+## Phase 4: query understanding
+
+`search/understanding/`: `QueryUnderstanding.parse()` runs, in order, `TextNormaliser` (NFKC,
+lower case), `AttributeExtractor`, `SpellCorrector`, `SynonymService`, `CategoryClassifier`, and
+returns a `ParsedQuery` with every rule that fired (logged at debug).
+
+- **Attributes.** Price (under/below/above/between, ₹, rs, "5k"), brand (longest first, so "red
+  chief" is a brand, not a colour), colour, gender, size, and a department only when it is the
+  whole remaining query ("laptop under 50000" yes, "laptop bag" no). Price, brand and department
+  become filters; a filter set in the UI always wins. Colour, gender and size narrow the results
+  only if something survives them, otherwise the search runs again without them.
+- **Spelling.** SymSpell (symmetric delete, distance 2, optimal string alignment) over the words
+  of every product name, brand and description, most frequent of the closest wins. Never
+  corrected: brands, synonym terms, words with digits, words under 4 letters, and **ordinary
+  English** (`EnglishWords`: the 21,700 whole words of the bge tokenizer's vocabulary, already in
+  the jar). Words up to 6 letters get one edit. Both rules came from the tuning queries: without
+  them "airline ticket" became "airline cricket" and "kurta for diwali" became "kurta for wali".
+  A correction is returned as `correctedQuery` (absent when none) and the search page shows
+  "Showing results for ...".
+- **Synonyms.** Table `search_synonym` (one-way or two-way, phrases allowed), seeded in
+  data.sql with 24 rows; `GET/POST/DELETE /api/admin/search/synonyms` (admin), routed by the
+  gateway. **No seeded synonym contains a word from a holdout query** (checked by script): the
+  holdout's "joote" is still unknown, on purpose.
+- **Keyword matching.** One `plainto_tsquery` per word or synonym, every word required (any word
+  as the fallback), all bound parameters. Model numbers also try the split form ("iphone15" and
+  "iphone 15"). Filler words ("best", "something", "need") are dropped unless that leaves nothing.
+- **Category prediction.** Multinomial Naive Bayes on product titles, retrained with the rest
+  after every import and every 15 minutes. Used as a fused-score boost; the sweep on the tuning
+  queries found no value that helps (`app.search.category-boost` stays 0, so it is **off**).
+- `app.search.understanding` switches all of it off (`SEARCH_UNDERSTANDING=false`).
+- **Model re-check, as promised in Phase 3.** With understanding on, bge leads on the tuning
+  queries, so **bge-small is the default again** and the image no longer downloads e5. That also
+  answers question 2 below.
+
 ## Questions for the owner
 
 1. **Please review the draft judgments.** `product-service/src/test/resources/search-eval/queries.json`
@@ -102,11 +137,7 @@ first against the unchanged code: 8 of the 9 tests failed there.
    `product-service/tools/draft_judgments.py`. Correct the rules (or the JSON), re-run the script
    and the evaluation, and change the status to `reviewed`. Every number in SEARCH_RESULTS.md was
    measured against the draft.
-2. **e5 or bge on a 4 GB host?** The Product container measured 1.23 GiB with e5 and 676 MiB
-   with bge; the whole stack with e5 used 3.08 GiB of the t3.medium's 4 GB, with almost no data
-   and before the embedding job's peak (not measured). e5 is the default because it measured
-   better (holdout NDCG@10 0.652 against 0.558). If the host runs short, set
-   `SEARCH_EMBEDDING_MODEL=bge-small-en-v1.5-q` and `SEARCH_MAX_VECTOR_DISTANCE=0.35` on Product
-   and run the embedding job (2-3 minutes per 50,000 products here); the other way out is a
-   larger instance. Much of e5's lead is on typos, which Phase 4's spell correction also targets,
-   so the two are compared again after Phase 4.
+2. ~~e5 or bge on a 4 GB host?~~ **Resolved in Phase 4:** bge measured better once query
+   understanding was in, and it uses about 550 MB less (Product container: 676 MiB with bge, 1.23
+   GiB with e5). The whole stack's memory with bge was not measured on this machine; with e5 it
+   was 3.08 GiB of the t3.medium's 4 GB.

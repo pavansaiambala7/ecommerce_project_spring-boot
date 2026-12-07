@@ -17,10 +17,12 @@ import org.springframework.stereotype.Component;
 public class SearchProperties {
 
 	/**
-	 * Absolute ceiling on cosine distance for a vector hit. A backstop only: the
-	 * relative cutoff below does the real work.
+	 * Absolute ceiling on cosine distance for a vector hit. This is what decides
+	 * whether a query with no real match finds nothing, and distances mean
+	 * different things to different models, so it is tuned per model (Phase 3:
+	 * 0.35 for bge-small, 0.16 for multilingual-e5-small).
 	 */
-	private double maxVectorDistance = 0.40;
+	private double maxVectorDistance = 0.35;
 
 	/**
 	 * A vector hit counts only if it is within this distance of the best hit for
@@ -43,6 +45,23 @@ public class SearchProperties {
 	 * results still contribute little.
 	 */
 	private int rrfK = 60;
+
+	/**
+	 * Query understanding (spelling, synonyms, attributes, category guess). A
+	 * switch so the evaluation can measure search with and without it, and so it
+	 * can be turned off without a deploy if it misreads queries in production.
+	 */
+	private boolean understanding = true;
+
+	/**
+	 * Added to the fused score of a product in the department the classifier
+	 * predicts for the query. 0 turns the boost off. For scale: the best a single
+	 * list can give is 1 / (rrfK + 1), about 0.016.
+	 */
+	private double categoryBoost = 0.0;
+
+	/** The boost applies only when the classifier is at least this sure. */
+	private double categoryMinProbability = 0.5;
 
 	public double getMaxVectorDistance() {
 		return maxVectorDistance;
@@ -74,5 +93,29 @@ public class SearchProperties {
 
 	public void setRrfK(int rrfK) {
 		this.rrfK = rrfK;
+	}
+
+	public boolean isUnderstanding() {
+		return understanding;
+	}
+
+	public void setUnderstanding(boolean understanding) {
+		this.understanding = understanding;
+	}
+
+	public double getCategoryBoost() {
+		return categoryBoost;
+	}
+
+	public void setCategoryBoost(double categoryBoost) {
+		this.categoryBoost = categoryBoost;
+	}
+
+	public double getCategoryMinProbability() {
+		return categoryMinProbability;
+	}
+
+	public void setCategoryMinProbability(double categoryMinProbability) {
+		this.categoryMinProbability = categoryMinProbability;
 	}
 }

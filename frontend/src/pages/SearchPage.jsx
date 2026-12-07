@@ -117,11 +117,21 @@ export default function SearchPage() {
                 : total === 0
                   ? 'No results'
                   : `${from}-${to} of ${new Intl.NumberFormat('en-IN').format(total)} results`}
-              {params.q && (
+              {params.q && !page?.correctedQuery && (
                 <>
                   {' for '}
                   <Box component="strong" sx={{ color: 'error.main' }}>
                     {`“${params.q}”`}
+                  </Box>
+                </>
+              )}
+              {/* The search fixed a typo: say what it actually searched for, as typed
+                  queries otherwise look as if they matched products they never named. */}
+              {params.q && page?.correctedQuery && !loading && (
+                <>
+                  {' · Showing results for '}
+                  <Box component="strong" sx={{ color: 'error.main' }}>
+                    {`“${page.correctedQuery}”`}
                   </Box>
                 </>
               )}

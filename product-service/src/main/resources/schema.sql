@@ -56,6 +56,19 @@ CREATE INDEX IF NOT EXISTS idx_product_name_trgm ON product USING gin (name gin_
 CREATE INDEX IF NOT EXISTS idx_product_price ON product (price);
 CREATE INDEX IF NOT EXISTS idx_product_search_vector ON product USING gin (search_vector);
 
+-- Words shoppers use that product text does not: "chappal" for sandals,
+-- "mobile" for phone. One-way rows expand only the term; two-way rows expand
+-- both ways. Edited through /api/admin/search/synonyms; QueryUnderstanding
+-- reloads them at once.
+CREATE TABLE IF NOT EXISTS search_synonym (
+    term     varchar(80)  NOT NULL,
+    synonym  varchar(80)  NOT NULL,
+    two_way  boolean      NOT NULL DEFAULT false,
+    PRIMARY KEY (term, synonym),
+    CONSTRAINT chk_search_synonym_lower CHECK (term = lower(term) AND synonym = lower(synonym)),
+    CONSTRAINT chk_search_synonym_distinct CHECK (term <> synonym)
+);
+
 -- Search-box suggestions. Created WITH DATA, not WITH NO DATA as the migrations
 -- left it: SuggestionService refreshes it CONCURRENTLY, which fails on a view
 -- that has never been populated, and its first scheduled run is fifteen minutes

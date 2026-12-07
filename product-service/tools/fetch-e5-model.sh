@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Downloads the search embedding model (multilingual-e5-small, quantized ONNX)
-# for running Product outside Docker. The image downloads the same files itself
-# (see product-service/Dockerfile); keep the revision and hashes in step.
+# Downloads the alternative search embedding model (multilingual-e5-small,
+# quantized ONNX), pinned to the revision and hashes the evaluation used. The
+# default model, bge-small, needs nothing: it is inside its jar. See
+# product-service/Dockerfile for running e5 in the container.
 #
 #   product-service/tools/fetch-e5-model.sh [target-dir]
 #

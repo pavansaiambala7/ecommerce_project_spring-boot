@@ -163,7 +163,7 @@ spring:
           uri: ${services.product.uri}
           order: 2
           predicates:
-            - Path=/api/products/**,/api/categories/**,/api/storefront/**,/api/admin/catalogue/**
+            - Path=/api/products/**,/api/categories/**,/api/storefront/**,/api/admin/catalogue/**,/api/admin/search/**
           metadata:
             tier: api
           filters:

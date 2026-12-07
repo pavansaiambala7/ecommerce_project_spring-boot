@@ -157,4 +157,50 @@ class ApiAuthorizationTest extends PostgresTestBase {
 		mockMvc.perform(post("/api/search/reindex"))
 				.andExpect(status().isForbidden());
 	}
+
+	// ---------------------------------------------------------------------
+	// Search synonyms: what every shopper's query is rewritten with
+	// ---------------------------------------------------------------------
+
+	@Test
+	void anonymous_cannotEditSynonyms() throws Exception {
+		mockMvc.perform(post("/api/admin/search/synonyms")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"term\":\"x\",\"synonyms\":[\"y\"]}"))
+				.andExpect(status().isUnauthorized());
+	}
+
+	@Test
+	@WithMockAppUser(id = 2)
+	void user_cannotReadOrEditSynonyms() throws Exception {
+		mockMvc.perform(get("/api/admin/search/synonyms"))
+				.andExpect(status().isForbidden());
+		mockMvc.perform(post("/api/admin/search/synonyms")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"term\":\"x\",\"synonyms\":[\"y\"]}"))
+				.andExpect(status().isForbidden());
+	}
+
+	@Test
+	@WithMockAppUser(id = 1, admin = true)
+	void admin_addsAndRemovesASynonym() throws Exception {
+		mockMvc.perform(post("/api/admin/search/synonyms")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"term\":\"Jhola\",\"synonyms\":[\"tote bag\"],\"twoWay\":false}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[0].term").value("jhola"))
+				.andExpect(jsonPath("$.data[0].synonym").value("tote bag"));
+		mockMvc.perform(delete("/api/admin/search/synonyms").param("term", "jhola").param("synonym", "tote bag"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data").value(1));
+	}
+
+	@Test
+	@WithMockAppUser(id = 1, admin = true)
+	void admin_cannotAddAnEmptySynonymList() throws Exception {
+		mockMvc.perform(post("/api/admin/search/synonyms")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"term\":\"jhola\",\"synonyms\":[]}"))
+				.andExpect(status().isBadRequest());
+	}
 }

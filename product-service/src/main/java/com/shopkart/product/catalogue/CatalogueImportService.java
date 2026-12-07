@@ -26,6 +26,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.shopkart.common.exception.BusinessRuleException;
+import com.shopkart.product.search.understanding.QueryUnderstanding;
 
 /**
  * Bulk-loads products from the CSV that {@code product-service/tools/generate_catalogue.py}
@@ -62,14 +63,17 @@ public class CatalogueImportService {
 	private final TransactionTemplate transactions;
 	private final SuggestionService suggestionService;
 	private final StorefrontService storefrontService;
+	private final QueryUnderstanding queryUnderstanding;
 
 	public CatalogueImportService(DataSource dataSource, JdbcTemplate jdbc, TransactionTemplate transactions,
-			SuggestionService suggestionService, StorefrontService storefrontService) {
+			SuggestionService suggestionService, StorefrontService storefrontService,
+			QueryUnderstanding queryUnderstanding) {
 		this.dataSource = dataSource;
 		this.jdbc = jdbc;
 		this.transactions = transactions;
 		this.suggestionService = suggestionService;
 		this.storefrontService = storefrontService;
+		this.queryUnderstanding = queryUnderstanding;
 	}
 
 	/**
@@ -97,6 +101,9 @@ public class CatalogueImportService {
 		// Outside the transaction: these must see the committed rows.
 		jdbc.execute("ANALYZE product");
 		suggestionService.refresh();
+		// New brands, words and departments: spelling, attribute extraction and
+		// the category classifier are all built from the catalogue.
+		queryUnderstanding.refresh();
 		storefrontService.evict();
 
 		log.info("Catalogue import: {} rows read, {} inserted, {} updated, {} unknown department, "

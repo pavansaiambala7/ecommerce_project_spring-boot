@@ -34,7 +34,7 @@ public class SearchEmbedderConfig {
 
 	@Bean
 	public CachingSearchEmbedder searchEmbedder(
-			@Value("${app.search.embedding.model:" + E5 + "}") String model,
+			@Value("${app.search.embedding.model:" + BGE + "}") String model,
 			@Value("${app.search.embedding.bge-query-instruction:false}") boolean bgeInstruction,
 			@Value("${app.search.embedding.e5-dir:}") String e5Dir) {
 		long start = System.currentTimeMillis();
@@ -69,8 +69,8 @@ public class SearchEmbedderConfig {
 		Path tokenizer = dir.resolve("tokenizer.json");
 		if (!Files.exists(model) || !Files.exists(tokenizer)) {
 			throw new IllegalStateException("e5 model files not found in " + dir.toAbsolutePath()
-					+ ": run product-service/tools/fetch-e5-model.sh, or set SEARCH_EMBEDDING_MODEL=" + BGE
-					+ " and SEARCH_MAX_VECTOR_DISTANCE=0.35");
+					+ ": run product-service/tools/fetch-e5-model.sh, or unset SEARCH_EMBEDDING_MODEL to use "
+					+ BGE);
 		}
 		return new OnnxSearchEmbedder(E5,
 				new OnnxEmbeddingModel(model.toString(), tokenizer.toString(), PoolingMode.MEAN), "query: ",

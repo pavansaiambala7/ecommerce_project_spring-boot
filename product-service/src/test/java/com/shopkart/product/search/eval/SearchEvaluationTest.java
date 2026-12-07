@@ -55,7 +55,13 @@ import com.shopkart.support.PostgresTestBase;
  * queries for every vector variant, e.g. {@code 0.02,0.05,0.1}</li>
  * <li>{@code search.eval.latency} - false skips the 50,000-product benchmark</li>
  * <li>{@code search.eval.e5-dir} - where the e5 ONNX export lives</li>
+ * <li>{@code search.eval.sweep} - any SearchProperties setting to sweep on the
+ * tuning queries for every vector variant, e.g.
+ * {@code categoryBoost:0,0.005,0.01}</li>
  * </ul>
+ *
+ * <p>A variant name ending in {@code -raw} runs with query understanding off
+ * ({@code e5-raw}), so its effect can be measured in the same run.
  */
 @Tag("eval")
 @SpringBootTest
@@ -114,8 +120,9 @@ class SearchEvaluationTest extends PostgresTestBase {
 			if (!prepare(variant, "5k")) {
 				continue;
 			}
-			if (!variant.equals("keyword")) {
+			if (!isKeyword(variant)) {
 				sweepMargins(variant, queries, externalIds, sweep);
+				sweepSetting(variant, queries, externalIds, sweep);
 			}
 			results.add(new SearchEvaluator(queries).run(variant, q -> run(q, externalIds)));
 		}
@@ -192,7 +199,7 @@ class SearchEvaluationTest extends PostgresTestBase {
 			if (!prepare(variant, "50k")) {
 				continue;
 			}
-			for (boolean cached : variant.equals("keyword") ? List.of(true) : List.of(true, false)) {
+			for (boolean cached : isKeyword(variant) ? List.of(true) : List.of(true, false)) {
 				for (int i = 0; i < 100; i++) {
 					run(queries.get(i % queries.size()).query(), externalIds);
 				}
@@ -209,7 +216,7 @@ class SearchEvaluationTest extends PostgresTestBase {
 				double p95 = SearchMetrics.percentile(samples, 95);
 				double p99 = SearchMetrics.percentile(samples, 99);
 				double max = SearchMetrics.percentile(samples, 100);
-				String mode = variant.equals("keyword") ? "-" : cached ? "warm" : "uncached";
+				String mode = isKeyword(variant) ? "-" : cached ? "warm" : "uncached";
 				md.append(String.format(Locale.ROOT, "| %s | %s | %.1f | %.1f | %.1f | %.1f |%n", variant, mode, p50,
 						p95, p99, max));
 				json.put(variant + "/" + mode, Map.of("p50", p50, "p95", p95, "p99", p99, "max", max));
@@ -242,6 +249,8 @@ class SearchEvaluationTest extends PostgresTestBase {
 	 */
 	private boolean prepare(String variant, String catalogue) throws Exception {
 		Mockito.reset(embeddingService);
+		settings.setUnderstanding(!variant.endsWith("-raw"));
+		variant = base(variant);
 		settings.setMaxVectorDistance(TUNED_MAX_DISTANCE.getOrDefault(variant, settings.getMaxVectorDistance()));
 		if (variant.equals("keyword")) {
 			// The service's own fallback path: no query vector, keyword ranking only.
@@ -301,6 +310,42 @@ class SearchEvaluationTest extends PostgresTestBase {
 			}
 			return m;
 		});
+	}
+
+	/** The model part of a variant name: "e5-raw" is e5 with understanding off. */
+	private static String base(String variant) {
+		return variant.endsWith("-raw") ? variant.substring(0, variant.length() - "-raw".length()) : variant;
+	}
+
+	private static boolean isKeyword(String variant) {
+		return base(variant).equals("keyword");
+	}
+
+	/**
+	 * Sweeps one SearchProperties setting on the tuning queries, as
+	 * {@code search.eval.sweep=name:v1,v2,...}; the value it had is restored.
+	 */
+	private void sweepSetting(String variant, List<JudgedQuery> queries, Map<Integer, String> externalIds,
+			StringBuilder out) throws Exception {
+		String spec = System.getProperty("search.eval.sweep", "");
+		if (spec.isBlank()) {
+			return;
+		}
+		String name = spec.substring(0, spec.indexOf(':'));
+		var bean = new org.springframework.beans.BeanWrapperImpl(settings);
+		Object original = bean.getPropertyValue(name);
+		List<JudgedQuery> tuning = queries.stream().filter(q -> q.split().equals("tuning")).toList();
+		out.append("## ").append(variant).append(": ").append(name)
+				.append("\n\n| value | tuning NDCG@10 | tuning recall@10 | tuning MRR@10 | zero-result |\n")
+				.append("|---|---|---|---|---|\n");
+		for (String value : spec.substring(spec.indexOf(':') + 1).split(",")) {
+			bean.setPropertyValue(name, value);
+			var summary = new SearchEvaluator(tuning).run(variant, q -> run(q, externalIds)).groups().get("all");
+			out.append(String.format(Locale.ROOT, "| %s | %.3f | %.3f | %.3f | %.3f |%n", value, summary.ndcgAt10(),
+					summary.recallAt10(), summary.mrrAt10(), summary.zeroResultRate()));
+		}
+		out.append('\n');
+		bean.setPropertyValue(name, original);
 	}
 
 	// ----------------------------------------------------------------- helpers

@@ -14,6 +14,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.shopkart.product.dto.CatalogueQuery;
 import com.shopkart.product.dto.CategoryResponse;
@@ -21,6 +22,9 @@ import com.shopkart.product.dto.CategoryTreeResponse;
 import com.shopkart.product.dto.FacetResponse;
 import com.shopkart.product.dto.ProductResponse;
 import com.shopkart.product.search.SearchProperties;
+import com.shopkart.product.search.understanding.ParsedQuery;
+import com.shopkart.product.search.understanding.QueryUnderstanding;
+import com.shopkart.product.search.understanding.TextNormaliser;
 
 /**
  * Browse and search the catalogue: filters, sorting, pagination, facet counts,
@@ -94,6 +98,7 @@ public class CatalogueSearchService {
 	private final NamedParameterJdbcTemplate jdbc;
 	private final EmbeddingService embeddingService;
 	private final SearchProperties settings;
+	private final QueryUnderstanding understanding;
 
 	/**
 	 * Whether pgvector can keep scanning the HNSW graph until a filtered query
@@ -102,14 +107,27 @@ public class CatalogueSearchService {
 	private volatile Boolean iterativeScan;
 
 	public CatalogueSearchService(NamedParameterJdbcTemplate jdbc, EmbeddingService embeddingService,
-			SearchProperties settings) {
+			SearchProperties settings, QueryUnderstanding understanding) {
 		this.jdbc = jdbc;
 		this.embeddingService = embeddingService;
 		this.settings = settings;
+		this.understanding = understanding;
 	}
 
-	/** One page of results plus the total for pagination controls. */
-	public record Page(List<ProductResponse> items, long totalItems, int page, int size) {
+	/**
+	 * One page of results plus the total for pagination controls.
+	 *
+	 * @param correctedQuery what the search ran as after spelling correction,
+	 *                       for "Showing results for ..."; absent from the JSON
+	 *                       when nothing was corrected
+	 */
+	public record Page(List<ProductResponse> items, long totalItems, int page, int size,
+			@JsonInclude(JsonInclude.Include.NON_NULL) String correctedQuery) {
+
+		public Page(List<ProductResponse> items, long totalItems, int page, int size) {
+			this(items, totalItems, page, size, null);
+		}
+
 		/**
 		 * Explicitly annotated: Jackson serialises a record from its components,
 		 * and a derived method without a {@code getX} name is otherwise left out
@@ -118,6 +136,72 @@ public class CatalogueSearchService {
 		@JsonProperty("totalPages")
 		public int totalPages() {
 			return size == 0 ? 0 : (int) Math.ceil((double) totalItems / size);
+		}
+
+		Page correctedTo(String corrected) {
+			return new Page(items, totalItems, page, size, corrected);
+		}
+	}
+
+	/**
+	 * The search text as the statements use it: a tsquery expression requiring
+	 * every word, one accepting any word, their parameters, and what to embed.
+	 */
+	private record Matching(String all, String any, Map<String, Object> params, String embedText) {
+
+		/** The text as typed, with no understanding applied. */
+		static Matching raw(String q) {
+			return new Matching(TSQUERY_ALL, TSQUERY_ANY, Map.of("q", q), q);
+		}
+
+		/**
+		 * One group per word: the word, its synonyms and, for a model number, its
+		 * split form ("iphone15" also as "iphone 15"). A product must match one
+		 * alternative of every group; the fallback accepts any alternative of any
+		 * group. Each alternative is a bound parameter run through
+		 * plainto_tsquery, so nothing typed reaches the tsquery grammar.
+		 */
+		static Matching of(ParsedQuery parsed) {
+			List<List<String>> groups = parsed.terms().stream()
+					.filter(g -> !QueryUnderstanding.FILLER.contains(g.get(0)))
+					.toList();
+			if (groups.isEmpty()) {
+				// Nothing but filler ("something nice"): match on it rather than
+				// on nothing.
+				groups = parsed.terms();
+			}
+			Map<String, Object> params = new LinkedHashMap<>();
+			List<String> all = new ArrayList<>();
+			List<String> any = new ArrayList<>();
+			for (List<String> group : groups) {
+				java.util.LinkedHashSet<String> alternatives = new java.util.LinkedHashSet<>(group);
+				if (TextNormaliser.hasDigit(group.get(0))) {
+					alternatives.add(TextNormaliser.splitLettersFromDigits(group.get(0)));
+				}
+				List<String> parts = new ArrayList<>();
+				for (String alternative : alternatives) {
+					String name = "t" + params.size();
+					params.put(name, alternative);
+					parts.add("plainto_tsquery('english', :" + name + ")");
+				}
+				all.add("(" + String.join(" || ", parts) + ")");
+				any.addAll(parts);
+			}
+			return new Matching(String.join(" && ", all), String.join(" || ", any), params, parsed.embedText());
+		}
+	}
+
+	/**
+	 * Colour, gender and size read from the text. Unlike price or brand they
+	 * are matched against the product's own words, which do not always state
+	 * them, so they narrow the results only when something is left: "black
+	 * kurta" shows black kurtas if there are any, and every kurta if not.
+	 */
+	private record Soft(String colour, String gender, String size) {
+		static final Soft NONE = new Soft(null, null, null);
+
+		boolean any() {
+			return colour != null || gender != null || size != null;
 		}
 	}
 
@@ -128,24 +212,50 @@ public class CatalogueSearchService {
 
 		boolean hasText = query.getQ() != null && !query.getQ().isBlank();
 		planForTheseValues();
-		MapSqlParameterSource params = filterParams(query)
-				.addValue("limit", size)
-				.addValue("offset", (long) page * size);
 
 		if (!hasText) {
+			MapSqlParameterSource params = filterParams(query, Soft.NONE)
+					.addValue("limit", size)
+					.addValue("offset", (long) page * size);
 			List<ProductResponse> items = jdbc.query(browseSql(query.getSort()), params,
 					CatalogueSearchService::mapProduct);
-			return new Page(items, countBrowse(query), page, size);
+			return new Page(items, countBrowse(query, Soft.NONE), page, size);
 		}
 
-		params.addValue("q", query.getQ());
+		if (!settings.isUnderstanding()) {
+			return textSearch(query, Matching.raw(query.getQ()), Soft.NONE, null, page, size);
+		}
+
+		ParsedQuery parsed = understanding.parse(query.getQ(), query);
+		log.debug("Query \"{}\" understood as {}", query.getQ(), parsed.rules());
+		CatalogueQuery effective = withFilters(query, parsed.filters());
+		Soft soft = new Soft(parsed.filters().colour(), parsed.filters().gender(), parsed.filters().size());
+		Integer predicted = predictedCategory(parsed);
+
+		Page result = parsed.filtersOnly()
+				? browseFiltered(effective, soft, page, size)
+				: textSearch(effective, Matching.of(parsed), soft, predicted, page, size);
+		if (result.totalItems() == 0 && soft.any()) {
+			result = parsed.filtersOnly()
+					? browseFiltered(effective, Soft.NONE, page, size)
+					: textSearch(effective, Matching.of(parsed), Soft.NONE, predicted, page, size);
+		}
+		return parsed.correction() == null ? result : result.correctedTo(parsed.correction());
+	}
+
+	private Page textSearch(CatalogueQuery query, Matching matching, Soft soft, Integer predictedCategory, int page,
+			int size) {
+		MapSqlParameterSource params = filterParams(query, soft)
+				.addValue("limit", size)
+				.addValue("offset", (long) page * size)
+				.addValues(matching.params());
 
 		// Full-text matching requires every word, so "cotton shirt for office"
 		// matches nothing. When that happens, match any word instead - which is
 		// what a shopper typing a whole sentence meant. Decided before the search
 		// rather than by retrying an empty one, because with a vector side even
 		// one distant neighbour would look like a hit and suppress the retry.
-		String tsquery = hasKeywordMatch(query.getQ()) ? TSQUERY_ALL : TSQUERY_ANY;
+		String tsquery = anyProductMatches(matching.all(), params) ? matching.all() : matching.any();
 
 		// Sorted by price, rating or discount, a search is a filter over every
 		// keyword match. Sorting only the 200 most relevant hid the cheapest
@@ -154,7 +264,7 @@ public class CatalogueSearchService {
 			return fetchPage(keywordSql(tsquery, orderBy(query.getSort(), false)), params, page, size);
 		}
 
-		float[] queryVector = embedQueryOrNull(query.getQ());
+		float[] queryVector = embedQueryOrNull(matching.embedText());
 		if (queryVector == null) {
 			return fetchPage(keywordSql(tsquery, "score DESC, p.product_id"), params, page, size);
 		}
@@ -162,9 +272,67 @@ public class CatalogueSearchService {
 				.addValue("pool", settings.getCandidatePool())
 				.addValue("rrfK", settings.getRrfK())
 				.addValue("maxDistance", settings.getMaxVectorDistance())
-				.addValue("margin", settings.getVectorMargin());
+				.addValue("margin", settings.getVectorMargin())
+				.addValue("predictedCategory", predictedCategory)
+				.addValue("categoryBoost", settings.getCategoryBoost());
 		prepareVectorScan();
 		return fetchPage(hybridSql(tsquery), params, page, size);
+	}
+
+	/**
+	 * A query that was nothing but filters ("laptops under 50000", "footwear"):
+	 * every product they allow, the most reviewed first unless a sort was
+	 * chosen. Every one of them matches equally, so popularity is the only
+	 * order that means anything.
+	 */
+	private Page browseFiltered(CatalogueQuery query, Soft soft, int page, int size) {
+		MapSqlParameterSource params = filterParams(query, soft)
+				.addValue("limit", size)
+				.addValue("offset", (long) page * size);
+		String order = query.getSort() != null && EXPLICIT_SORTS.contains(query.getSort())
+				? orderBy(query.getSort(), false)
+				: "p.rating_count DESC NULLS LAST, p.product_id";
+		String sql = """
+				SELECT %s, 0 AS score, count(*) OVER () AS total_count
+				FROM product p
+				LEFT JOIN category c ON c.category_id = p.category_id
+				WHERE %s
+				ORDER BY %s
+				LIMIT :limit OFFSET :offset
+				""".formatted(PRODUCT_COLUMNS, filterPredicate(true), order);
+		return fetchPage(sql, params, page, size);
+	}
+
+	/** The query with the filters read from its text; a filter set in the UI is never replaced. */
+	private static CatalogueQuery withFilters(CatalogueQuery query, ParsedQuery.Filters filters) {
+		CatalogueQuery q = new CatalogueQuery();
+		q.setQ(query.getQ());
+		q.setCategoryId(filters.categoryId());
+		q.setMinPrice(filters.minPrice());
+		q.setMaxPrice(filters.maxPrice());
+		q.setBrand(filters.brand());
+		q.setInStockOnly(query.isInStockOnly());
+		q.setMinDiscount(query.getMinDiscount());
+		q.setSort(query.getSort());
+		q.setPage(query.getPage());
+		q.setSize(query.getSize());
+		return q;
+	}
+
+	/** The department to boost, when the boost is on and the classifier is sure enough. */
+	private Integer predictedCategory(ParsedQuery parsed) {
+		if (settings.getCategoryBoost() <= 0 || parsed.predicted().isEmpty()) {
+			return null;
+		}
+		var best = parsed.predicted().get(0);
+		return best.probability() >= settings.getCategoryMinProbability() ? best.categoryId() : null;
+	}
+
+	private boolean anyProductMatches(String tsquery, MapSqlParameterSource params) {
+		Boolean match = jdbc.queryForObject(
+				"SELECT EXISTS (SELECT 1 FROM product p WHERE p.search_vector @@ (" + tsquery + "))", params,
+				Boolean.class);
+		return Boolean.TRUE.equals(match);
 	}
 
 	/**
@@ -259,7 +427,7 @@ public class CatalogueSearchService {
 	@Transactional(readOnly = true)
 	public FacetResponse facets(CatalogueQuery query) {
 		planForTheseValues();
-		MapSqlParameterSource params = filterParams(query);
+		MapSqlParameterSource params = filterParams(query, Soft.NONE);
 
 		// Aliased predicate: this query joins product and category, and both
 		// carry a category_id, so an unqualified reference is ambiguous.
@@ -362,6 +530,9 @@ public class CatalogueSearchService {
 	 * ceiling, and a margin behind the best hit (see
 	 * {@link SearchProperties#getVectorMargin()}).
 	 *
+	 * <p>The department the query is predicted to be about, if any, adds
+	 * {@code app.search.category-boost} to its products' fused score.
+	 *
 	 * <p>Both lists order by their own score before the LIMIT. The keyword list
 	 * used to cut at 200 with no ORDER BY, so with more than 200 matches it kept
 	 * whichever rows the scan reached first and the best match could be dropped.
@@ -390,11 +561,13 @@ public class CatalogueSearchService {
 				           coalesce(1.0 / (:rrfK + vec.rank), 0) + coalesce(1.0 / (:rrfK + lex.rank), 0) AS score
 				    FROM lex FULL OUTER JOIN vec ON vec.product_id = lex.product_id
 				)
-				SELECT %s, f.score, count(*) OVER () AS total_count
+				SELECT %s, f.score + CASE WHEN p.category_id = CAST(:predictedCategory AS integer)
+				                     THEN CAST(:categoryBoost AS double precision) ELSE 0 END AS score,
+				       count(*) OVER () AS total_count
 				FROM fused f
 				JOIN product p ON p.product_id = f.product_id
 				LEFT JOIN category c ON c.category_id = p.category_id
-				ORDER BY f.score DESC, p.product_id
+				ORDER BY score DESC, p.product_id
 				LIMIT :limit OFFSET :offset
 				""".formatted(tsquery, filterPredicate(true), filterPredicate(true), PRODUCT_COLUMNS);
 	}
@@ -445,9 +618,9 @@ public class CatalogueSearchService {
 	}
 
 	/** How many products a filtered browse (no search text) lists: the catalogue, counted exactly. */
-	private long countBrowse(CatalogueQuery query) {
+	private long countBrowse(CatalogueQuery query, Soft soft) {
 		Long total = jdbc.queryForObject("SELECT count(*) FROM product p WHERE " + filterPredicate(true),
-				filterParams(query), Long.class);
+				filterParams(query, soft), Long.class);
 		return total == null ? 0 : total;
 	}
 
@@ -478,11 +651,23 @@ public class CatalogueSearchService {
 				AND (CAST(:inStockOnly AS boolean) = false OR %squantity > 0)
 				AND (CAST(:brand AS text) IS NULL OR %sbrand = CAST(:brand AS text))
 				AND (CAST(:minDiscount AS integer) IS NULL OR %sdiscount_percent >= CAST(:minDiscount AS integer))
-				""".formatted(p, p, p, p, p, p);
+				AND (CAST(:colour AS text) IS NULL OR %sname ~* ('\\m' || CAST(:colour AS text) || '\\M'))
+				AND (CAST(:gender AS text) IS NULL
+				     OR (%sname || ' ' || coalesce(%sdescription, '')) ~* ('\\m' || CAST(:gender AS text) || '\\M'))
+				AND (CAST(:size AS text) IS NULL OR %sname ~* ('[(\\s](uk\\s*)?' || CAST(:size AS text) || '\\)'))
+				""".formatted(p, p, p, p, p, p, p, p, p, p);
 	}
 
-	private MapSqlParameterSource filterParams(CatalogueQuery query) {
+	/**
+	 * The colour, gender and size values come from fixed lists in
+	 * AttributeExtractor, never from the raw text, so they are safe inside a
+	 * regular expression; they are still bound, not concatenated.
+	 */
+	private MapSqlParameterSource filterParams(CatalogueQuery query, Soft soft) {
 		return new MapSqlParameterSource()
+				.addValue("colour", soft.colour())
+				.addValue("gender", soft.gender())
+				.addValue("size", soft.size())
 				.addValue("categoryId", query.getCategoryId())
 				.addValue("minPrice", query.getMinPrice())
 				.addValue("maxPrice", query.getMaxPrice())
