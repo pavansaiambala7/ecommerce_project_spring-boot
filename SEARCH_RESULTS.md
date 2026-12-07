@@ -25,6 +25,7 @@ Machine: Windows 11, 16 logical cores, PostgreSQL 16 + pgvector 0.8.6 in Docker 
 | 4 query understanding | keyword + bge-small + understanding (kept) | 0.671 | 0.735 | 0.829 | 0.800 | 0.856 | 0.043 | 0.75 | 34.5* | 63.6* |
 | 4, not kept | keyword + e5 + understanding | 0.686 | 0.739 | 0.810 | 0.789 | 0.854 | 0.065 | 0.75 | - | - |
 | 5 retrieval | keyword + bge + trigram, weighted RRF (kept) | 0.686 | 0.740 | 0.861 | 0.824 | 0.875 | 0.043 | 0.75 | 40.1* | 78.1* |
+| 6 ranking | + rating 0.1, in-stock 0.1 (kept) | 0.693 | 0.742 | 0.864 | 0.827 | 0.877 | 0.043 | 0.75 | 18.6 | 28.9 |
 
 ## Notes per row
 
@@ -136,3 +137,20 @@ weighted fusion. Settings chosen on the tuning queries, one at a time:
   the quiet Phase 3 run, 28.1 ms in Phase 4's), and embedding ran at 148 products/s (354/s quiet).
   bge's uncached p95 of 78.1 ms is within the 150 ms budget even so; a quiet-machine figure is
   still owed.
+
+**Phase 6, ranking.** Relevance (scaled to 1 at the top) plus weighted features from
+`product_signal`. Swept on the tuning queries, one at a time:
+
+| setting | values tried (tuning NDCG@10) | chosen |
+|---|---|---|
+| rating weight | 0: 0.861, 0.02: 0.861, 0.05: 0.861, 0.1: 0.862, 0.2: 0.858, 0.3: 0.857, 0.5: 0.855 | 0.1 |
+| in-stock weight | 0: 0.861, 0.02: 0.861, 0.05: 0.863, 0.1: 0.864, 0.2: 0.864, 0.5: 0.860 | 0.1 |
+| sales weight | not measurable: the evaluation catalogue has no orders | 0 |
+
+- Against Phase 5: holdout recall@10 0.686 to 0.693, holdout NDCG@10 0.740 to 0.742. Kept. The
+  judgments grade relevance only, so these weights act as tie-breakers here; their real test is
+  online (Phase 9).
+- **Latency on a quiet machine** (embedding ran at 352/s, as in Phase 3): uncached p95 28.9 ms,
+  p99 39.7 ms; warm p95 27.1 ms; keyword-only p95 16.5 ms. This is the first quiet-machine figure
+  since Phase 3 and covers everything added in Phases 4 to 6: from 17.1 ms (bge, Phase 3) to 28.9
+  ms, within the 150 ms budget.

@@ -73,8 +73,8 @@ class UnderstoodSearchIntegrationTest extends PostgresTestBase {
 	void cleanUp() {
 		jdbc.update("DELETE FROM product WHERE external_id LIKE 'und-%'");
 		settings.setUnderstanding(true);
-		settings.setTrigramWeight(0);
-		settings.setSkipVectorForCodes(true);
+		settings.setTrigramWeight(1.0);
+		settings.setSkipVectorForCodes(false);
 		understanding.refresh();
 	}
 
@@ -158,6 +158,7 @@ class UnderstoodSearchIntegrationTest extends PostgresTestBase {
 	void theTrigramListFindsANameFromAFragment() {
 		// "zentr" is two edits from "zentrix": too far for a five-letter word to
 		// be corrected, and no product has the word. Only the name's trigrams match.
+		settings.setTrigramWeight(0);
 		assertEquals(0, search.search(query("zentr", q -> { })).totalItems());
 
 		settings.setTrigramWeight(1.0);
@@ -166,7 +167,9 @@ class UnderstoodSearchIntegrationTest extends PostgresTestBase {
 	}
 
 	@Test
-	void aQueryOfModelNumbersIsNotEmbedded() {
+	void aQueryOfModelNumbersIsNotEmbeddedWhenTheSkipIsOn() {
+		settings.setSkipVectorForCodes(true);
+
 		search.search(query("128gb", q -> { }));
 
 		verify(embeddingService, never()).embedQuery(anyString());

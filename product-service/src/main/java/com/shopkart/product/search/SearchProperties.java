@@ -54,9 +54,9 @@ public class SearchProperties {
 	private boolean understanding = true;
 
 	/**
-	 * Added to the fused score of a product in the department the classifier
-	 * predicts for the query. 0 turns the boost off. For scale: the best a single
-	 * list can give is 1 / (rrfK + 1), about 0.016.
+	 * Added to the ranking score of a product in the department the classifier
+	 * predicts for the query. 0 turns the boost off. For scale: relevance is
+	 * scaled so the best candidate has 1 (see relevanceWeight).
 	 */
 	private double categoryBoost = 0.0;
 
@@ -79,6 +79,18 @@ public class SearchProperties {
 	 * cost NDCG@10 (0.829 with it off, 0.818 on), so it is off.
 	 */
 	private boolean skipVectorForCodes = false;
+
+	/**
+	 * The ranking score: relevanceWeight times the fused relevance, scaled so the
+	 * best candidate is 1, plus each feature weight times its feature from
+	 * product_signal (all 0..1, see ProductSignalService). Relevance must keep
+	 * at least half the say, so popularity can reorder good matches but never
+	 * lift a poor match over a good one by itself.
+	 */
+	private double relevanceWeight = 1.0;
+	private double salesWeight = 0.0;
+	private double ratingWeight = 0.1;
+	private double stockWeight = 0.1;
 
 	public double getMaxVectorDistance() {
 		return maxVectorDistance;
@@ -150,6 +162,42 @@ public class SearchProperties {
 
 	public void setTrigramWeight(double trigramWeight) {
 		this.trigramWeight = trigramWeight;
+	}
+
+	public double getRelevanceWeight() {
+		return relevanceWeight;
+	}
+
+	public void setRelevanceWeight(double relevanceWeight) {
+		if (relevanceWeight < 0.5) {
+			throw new IllegalArgumentException("app.search.relevance-weight must be at least 0.5, was "
+					+ relevanceWeight);
+		}
+		this.relevanceWeight = relevanceWeight;
+	}
+
+	public double getSalesWeight() {
+		return salesWeight;
+	}
+
+	public void setSalesWeight(double salesWeight) {
+		this.salesWeight = salesWeight;
+	}
+
+	public double getRatingWeight() {
+		return ratingWeight;
+	}
+
+	public void setRatingWeight(double ratingWeight) {
+		this.ratingWeight = ratingWeight;
+	}
+
+	public double getStockWeight() {
+		return stockWeight;
+	}
+
+	public void setStockWeight(double stockWeight) {
+		this.stockWeight = stockWeight;
 	}
 
 	public boolean isSkipVectorForCodes() {

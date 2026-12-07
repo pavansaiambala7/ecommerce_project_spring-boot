@@ -15,7 +15,7 @@ Search lives in `product-service` (the microservices split is done). Branch: `se
 | 3. Local embedding model | done |
 | 4. Query understanding | done |
 | 5. Retrieval | done |
-| 6. Ranking | not started |
+| 6. Ranking | done |
 | 7. Autocomplete | not started |
 | 8. Personalisation | not started |
 | 9. Online measurement | not started |
@@ -145,6 +145,28 @@ returns a `ParsedQuery` with every rule that fired (logged at debug).
   and in production is `pgvector/pgvector:pg16`, which does not include it. Adding it means a
   different Postgres image for every service's database, which is an infrastructure decision
   (question 3).
+
+## Phase 6: ranking
+
+- Ranking score = relevance x `relevance-weight` (fused RRF score divided by the page's best, so
+  1 at the top) + `sales-weight` x sales + `rating-weight` x rating + `stock-weight` x in stock.
+  `setRelevanceWeight` refuses anything under 0.5.
+- `product_signal` (sales, rating, in-stock, each 0..1) rebuilt by `ProductSignalService` every
+  15 minutes and after every import. Rating is a Bayesian average (ten imaginary 3.5-star
+  reviews), so one 5-star review does not beat four hundred at 4.6. Sales are log-scaled against
+  the best seller over 30 days.
+- **`product_sales` comes from Product's own `stock_reservation`, not a new feed from Order.**
+  Order already reserves stock in Product for every order (REST) and releases it through its
+  outbox on cancel, payment failure, refund or unpaid expiry (30 min). A reservation still held
+  and older than the expiry is a sale. No Order change was needed; if Order's expiry changes,
+  change `app.search.sales-count-after` with it.
+- Weights from the tuning queries: rating 0.1, in-stock 0.1 (each moved tuning NDCG@10 by 0.001
+  to 0.003; the judgments grade relevance only, so this is a tie-breaker and was kept because the
+  holdout did not drop). **Sales weight is 0**: the evaluation catalogue has no orders, so nothing
+  offline can measure it. It is a candidate for the Phase 9 A/B switch.
+- **Cross-encoder re-ranking was not built.** It needs a second model (a MiniLM cross-encoder
+  export) whose cost per page on this CPU is unmeasured; it would go in behind a flag and only on
+  the first page. Left as a next step.
 
 ## Questions for the owner
 

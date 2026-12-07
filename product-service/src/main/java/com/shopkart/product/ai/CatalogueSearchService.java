@@ -278,7 +278,11 @@ public class CatalogueSearchService {
 				.addValue("rrfK", settings.getRrfK())
 				.addValue("keywordWeight", settings.getKeywordWeight())
 				.addValue("predictedCategory", predictedCategory)
-				.addValue("categoryBoost", settings.getCategoryBoost());
+				.addValue("categoryBoost", settings.getCategoryBoost())
+				.addValue("relevanceWeight", settings.getRelevanceWeight())
+				.addValue("salesWeight", settings.getSalesWeight())
+				.addValue("ratingWeight", settings.getRatingWeight())
+				.addValue("stockWeight", settings.getStockWeight());
 		if (queryVector != null) {
 			params.addValue("queryVector", toVectorLiteral(queryVector))
 					.addValue("vectorWeight", settings.getVectorWeight())
@@ -554,6 +558,10 @@ public class CatalogueSearchService {
 	 * weight / (rrfK + rank), so the lists can count differently - weights are in
 	 * {@link SearchProperties} and were tuned on the tuning queries.
 	 *
+	 * <p>The fused score is relevance only. The page is ordered by the ranking
+	 * score: relevance scaled to the best candidate, plus weighted ranking
+	 * features from product_signal (SearchProperties#getRelevanceWeight()).
+	 *
 	 * <p>Every list orders by its own score before the LIMIT. The keyword list
 	 * used to cut at 200 with no ORDER BY, so with more than 200 matches it kept
 	 * whichever rows the scan reached first and the best match could be dropped.
@@ -605,12 +613,18 @@ public class CatalogueSearchService {
 				    FROM (%s) lists
 				    GROUP BY product_id
 				)
-				SELECT %s, f.score + CASE WHEN p.category_id = CAST(:predictedCategory AS integer)
-				                     THEN CAST(:categoryBoost AS double precision) ELSE 0 END AS score,
+				SELECT %s,
+				       CAST(:relevanceWeight AS double precision) * f.score / max(f.score) OVER ()
+				       + CAST(:salesWeight AS double precision) * coalesce(sig.sales_score, 0)
+				       + CAST(:ratingWeight AS double precision) * coalesce(sig.rating_score, 0)
+				       + CAST(:stockWeight AS double precision) * coalesce(sig.in_stock, 0)
+				       + CASE WHEN p.category_id = CAST(:predictedCategory AS integer)
+				              THEN CAST(:categoryBoost AS double precision) ELSE 0 END AS score,
 				       count(*) OVER () AS total_count
 				FROM fused f
 				JOIN product p ON p.product_id = f.product_id
 				LEFT JOIN category c ON c.category_id = p.category_id
+				LEFT JOIN product_signal sig ON sig.product_id = p.product_id
 				ORDER BY score DESC, p.product_id
 				LIMIT :limit OFFSET :offset
 				""".formatted(lists, PRODUCT_COLUMNS));

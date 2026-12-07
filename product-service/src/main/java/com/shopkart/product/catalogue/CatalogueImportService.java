@@ -26,6 +26,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.shopkart.common.exception.BusinessRuleException;
+import com.shopkart.product.search.ranking.ProductSignalService;
 import com.shopkart.product.search.understanding.QueryUnderstanding;
 
 /**
@@ -64,16 +65,18 @@ public class CatalogueImportService {
 	private final SuggestionService suggestionService;
 	private final StorefrontService storefrontService;
 	private final QueryUnderstanding queryUnderstanding;
+	private final ProductSignalService productSignals;
 
 	public CatalogueImportService(DataSource dataSource, JdbcTemplate jdbc, TransactionTemplate transactions,
 			SuggestionService suggestionService, StorefrontService storefrontService,
-			QueryUnderstanding queryUnderstanding) {
+			QueryUnderstanding queryUnderstanding, ProductSignalService productSignals) {
 		this.dataSource = dataSource;
 		this.jdbc = jdbc;
 		this.transactions = transactions;
 		this.suggestionService = suggestionService;
 		this.storefrontService = storefrontService;
 		this.queryUnderstanding = queryUnderstanding;
+		this.productSignals = productSignals;
 	}
 
 	/**
@@ -104,6 +107,9 @@ public class CatalogueImportService {
 		// New brands, words and departments: spelling, attribute extraction and
 		// the category classifier are all built from the catalogue.
 		queryUnderstanding.refresh();
+		// Ranking features for the new rows; otherwise they rank as if unrated
+		// and out of stock until the next scheduled refresh.
+		productSignals.refresh();
 		storefrontService.evict();
 
 		log.info("Catalogue import: {} rows read, {} inserted, {} updated, {} unknown department, "

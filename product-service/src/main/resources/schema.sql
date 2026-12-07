@@ -157,3 +157,28 @@ CREATE TABLE IF NOT EXISTS stock_reservation (
     released_at    timestamp,
     CONSTRAINT chk_reservation_status CHECK (status IN ('RESERVED', 'RELEASED'))
 );
+
+-- Units sold per product per day, for search ranking. Rebuilt for the last 90
+-- days by ProductSignalService from stock_reservation: Order reserves stock
+-- here for every order and releases it (through its outbox) when the order is
+-- cancelled, fails, is refunded or stays unpaid past its expiry, so a
+-- reservation still RESERVED is an order that holds its units. Counted only
+-- once it is older than the unpaid-order expiry, so an abandoned cart never
+-- counts as a sale.
+CREATE TABLE IF NOT EXISTS product_sales (
+    product_id integer NOT NULL,
+    day        date    NOT NULL,
+    units      integer NOT NULL,
+    PRIMARY KEY (product_id, day)
+);
+
+-- Per-product ranking features, each scaled to 0..1, refreshed every fifteen
+-- minutes and after an import. A product with no row ranks as if every
+-- feature were 0.
+CREATE TABLE IF NOT EXISTS product_signal (
+    product_id   integer PRIMARY KEY REFERENCES product (product_id) ON DELETE CASCADE,
+    sales_score  real NOT NULL DEFAULT 0,
+    rating_score real NOT NULL DEFAULT 0,
+    in_stock     real NOT NULL DEFAULT 0,
+    refreshed_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
