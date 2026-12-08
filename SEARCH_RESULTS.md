@@ -170,3 +170,15 @@ suggestions are measured for speed. Every prefix of every judged query from two 
 - Popular searches, recent searches and the department ranking are covered by
   `SuggestionIntegrationTest`, `RecentSearchesTest` and `ApiAuthorizationTest`; their usefulness
   can only be measured online (Phase 9).
+
+**Phase 9, online measurement.** No ranking change, so no new row: the quality run after it
+matched Phase 6 exactly (holdout recall@10 0.693, NDCG@10 0.742), and bge's uncached p95 at
+50,000 products was 29.9 ms (28.9 ms in Phase 6), with stage timers and per-request settings in
+the path. Event writes are queued in memory, so a search does not wait on them.
+
+- Suggestions measured p95 27.5 ms in that run instead of 3.2 ms. Traced: for about 30 seconds
+  after a 50,000-product import, suggestions took about 14 ms each, then 2.5 ms again, with no
+  application thread busy meanwhile, so the work was inside PostgreSQL. It appears only when a
+  bge run preceded the import in the same database. Not fully explained (a checkpoint after the
+  bulk write is the likeliest cause, unconfirmed); steady-state p95 is 3.5 ms. In production it
+  would follow a bulk import, not ordinary traffic.

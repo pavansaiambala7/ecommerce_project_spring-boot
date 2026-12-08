@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -14,6 +14,9 @@ import Typography from '@mui/material/Typography';
 import TuneIcon from '@mui/icons-material/Tune';
 import FilterSidebar from '../components/FilterSidebar';
 import ProductCard from '../components/ProductCard';
+import { api } from '../api/client';
+import { trackAddToCart, trackClick } from '../api/searchEvents';
+import { useAuth } from '../context/AuthContext';
 import { findInTree, useCategoryTree, useProductSearch } from '../hooks/useCatalog';
 
 const SORTS = [
@@ -54,6 +57,20 @@ export default function SearchPage() {
   };
 
   const { page, loading, error } = useProductSearch(params);
+  const { isAuthenticated } = useAuth();
+
+  // A signed-in shopper's new search goes into their recent searches. The
+  // search itself is public and never sees the token, so it is sent here.
+  const searchId = page?.searchId;
+  useEffect(() => {
+    if (searchId && isAuthenticated && params.q && params.page === 0) {
+      api.post('/api/search/recent', { q: params.q }).catch(() => {
+        /* A missing recent search is harmless. */
+      });
+    }
+    // Once per search: the id changes with every new search.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchId]);
   const { node: department } = findInTree(tree, params.categoryId);
 
   // Filters live in the URL, so every change is a navigation: shareable,
@@ -181,8 +198,13 @@ export default function SearchPage() {
             </Box>
           ) : (
             <Box sx={{ ...GRID, opacity: loading ? 0.5 : 1, transition: 'opacity 150ms' }}>
-              {page?.items.map((product) => (
-                <ProductCard key={product.id} product={product} />
+              {page?.items.map((product, index) => (
+                <ProductCard
+                  key={product.id}
+                  product={product}
+                  onOpen={() => trackClick(page.searchId, product.id, params.page * params.size + index)}
+                  onAdd={() => trackAddToCart(product.id, page.searchId)}
+                />
               ))}
             </Box>
           )}

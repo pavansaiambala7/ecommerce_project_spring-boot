@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -99,6 +101,7 @@ public class CatalogueSearchService {
 	private final EmbeddingService embeddingService;
 	private final SearchProperties settings;
 	private final QueryUnderstanding understanding;
+	private final MeterRegistry meters;
 
 	/**
 	 * Whether pgvector can keep scanning the HNSW graph until a filtered query
@@ -107,11 +110,12 @@ public class CatalogueSearchService {
 	private volatile Boolean iterativeScan;
 
 	public CatalogueSearchService(NamedParameterJdbcTemplate jdbc, EmbeddingService embeddingService,
-			SearchProperties settings, QueryUnderstanding understanding) {
+			SearchProperties settings, QueryUnderstanding understanding, MeterRegistry meters) {
 		this.jdbc = jdbc;
 		this.embeddingService = embeddingService;
 		this.settings = settings;
 		this.understanding = understanding;
+		this.meters = meters;
 	}
 
 	/**
@@ -120,12 +124,20 @@ public class CatalogueSearchService {
 	 * @param correctedQuery what the search ran as after spelling correction,
 	 *                       for "Showing results for ..."; absent from the JSON
 	 *                       when nothing was corrected
+	 * @param searchId       identifies this search in the events the storefront
+	 *                       reports back (click, add to cart, checkout); absent
+	 *                       for a plain browse
 	 */
 	public record Page(List<ProductResponse> items, long totalItems, int page, int size,
-			@JsonInclude(JsonInclude.Include.NON_NULL) String correctedQuery) {
+			@JsonInclude(JsonInclude.Include.NON_NULL) String correctedQuery,
+			@JsonInclude(JsonInclude.Include.NON_NULL) String searchId) {
 
 		public Page(List<ProductResponse> items, long totalItems, int page, int size) {
-			this(items, totalItems, page, size, null);
+			this(items, totalItems, page, size, null, null);
+		}
+
+		public Page withSearchId(String id) {
+			return new Page(items, totalItems, page, size, correctedQuery, id);
 		}
 
 		/**
@@ -139,7 +151,7 @@ public class CatalogueSearchService {
 		}
 
 		Page correctedTo(String corrected) {
-			return new Page(items, totalItems, page, size, corrected);
+			return new Page(items, totalItems, page, size, corrected, searchId);
 		}
 	}
 
@@ -210,6 +222,34 @@ public class CatalogueSearchService {
 
 	@Transactional(readOnly = true)
 	public Page search(CatalogueQuery query) {
+		return search(query, settings);
+	}
+
+	/**
+	 * @param s the settings for this one search: the configured ones, or an
+	 *          A/B treatment's (see SearchExperiment)
+	 */
+	@Transactional(readOnly = true)
+	public Page search(CatalogueQuery query, SearchProperties s) {
+		Timer.Sample total = Timer.start(meters);
+		try {
+			return run(query, s);
+		} finally {
+			total.stop(stage("total"));
+		}
+	}
+
+	/**
+	 * Time spent per stage of a search, as {@code search.stage} with a
+	 * {@code stage} tag: understand, embed, retrieve, total. Percentiles are
+	 * published so the admin health page can show p95 without a metrics server.
+	 */
+	private Timer stage(String name) {
+		return Timer.builder("search.stage").tag("stage", name).publishPercentiles(0.5, 0.95)
+				.register(meters);
+	}
+
+	private Page run(CatalogueQuery query, SearchProperties s) {
 		int size = Math.min(Math.max(query.getSize(), 1), MAX_PAGE_SIZE);
 		int page = Math.max(query.getPage(), 0);
 
@@ -225,29 +265,29 @@ public class CatalogueSearchService {
 			return new Page(items, countBrowse(query, Soft.NONE), page, size);
 		}
 
-		if (!settings.isUnderstanding()) {
-			return textSearch(query, Matching.raw(query.getQ()), Soft.NONE, null, page, size);
+		if (!s.isUnderstanding()) {
+			return textSearch(query, Matching.raw(query.getQ()), Soft.NONE, null, page, size, s);
 		}
 
-		ParsedQuery parsed = understanding.parse(query.getQ(), query);
+		ParsedQuery parsed = stage("understand").record(() -> understanding.parse(query.getQ(), query));
 		log.debug("Query \"{}\" understood as {}", query.getQ(), parsed.rules());
 		CatalogueQuery effective = withFilters(query, parsed.filters());
 		Soft soft = new Soft(parsed.filters().colour(), parsed.filters().gender(), parsed.filters().size());
-		Integer predicted = predictedCategory(parsed);
+		Integer predicted = predictedCategory(parsed, s);
 
 		Page result = parsed.filtersOnly()
 				? browseFiltered(effective, soft, page, size)
-				: textSearch(effective, Matching.of(parsed), soft, predicted, page, size);
+				: textSearch(effective, Matching.of(parsed), soft, predicted, page, size, s);
 		if (result.totalItems() == 0 && soft.any()) {
 			result = parsed.filtersOnly()
 					? browseFiltered(effective, Soft.NONE, page, size)
-					: textSearch(effective, Matching.of(parsed), Soft.NONE, predicted, page, size);
+					: textSearch(effective, Matching.of(parsed), Soft.NONE, predicted, page, size, s);
 		}
 		return parsed.correction() == null ? result : result.correctedTo(parsed.correction());
 	}
 
 	private Page textSearch(CatalogueQuery query, Matching matching, Soft soft, Integer predictedCategory, int page,
-			int size) {
+			int size, SearchProperties s) {
 		MapSqlParameterSource params = filterParams(query, soft)
 				.addValue("limit", size)
 				.addValue("offset", (long) page * size)
@@ -267,34 +307,35 @@ public class CatalogueSearchService {
 			return fetchPage(keywordSql(tsquery, orderBy(query.getSort(), false)), params, page, size);
 		}
 
-		boolean vectorWanted = settings.getVectorWeight() > 0
-				&& !(settings.isSkipVectorForCodes() && matching.codesOnly());
-		float[] queryVector = vectorWanted ? embedQueryOrNull(matching.embedText()) : null;
-		boolean trigram = settings.getTrigramWeight() > 0 && !matching.trigramText().isBlank();
+		boolean vectorWanted = s.getVectorWeight() > 0
+				&& !(s.isSkipVectorForCodes() && matching.codesOnly());
+		float[] queryVector = vectorWanted ? stage("embed").record(() -> embedQueryOrNull(matching.embedText())) : null;
+		boolean trigram = s.getTrigramWeight() > 0 && !matching.trigramText().isBlank();
 		if (queryVector == null && !trigram) {
 			return fetchPage(keywordSql(tsquery, "score DESC, p.product_id"), params, page, size);
 		}
-		params.addValue("pool", settings.getCandidatePool())
-				.addValue("rrfK", settings.getRrfK())
-				.addValue("keywordWeight", settings.getKeywordWeight())
+		params.addValue("pool", s.getCandidatePool())
+				.addValue("rrfK", s.getRrfK())
+				.addValue("keywordWeight", s.getKeywordWeight())
 				.addValue("predictedCategory", predictedCategory)
-				.addValue("categoryBoost", settings.getCategoryBoost())
-				.addValue("relevanceWeight", settings.getRelevanceWeight())
-				.addValue("salesWeight", settings.getSalesWeight())
-				.addValue("ratingWeight", settings.getRatingWeight())
-				.addValue("stockWeight", settings.getStockWeight());
+				.addValue("categoryBoost", s.getCategoryBoost())
+				.addValue("relevanceWeight", s.getRelevanceWeight())
+				.addValue("salesWeight", s.getSalesWeight())
+				.addValue("ratingWeight", s.getRatingWeight())
+				.addValue("stockWeight", s.getStockWeight());
 		if (queryVector != null) {
 			params.addValue("queryVector", toVectorLiteral(queryVector))
-					.addValue("vectorWeight", settings.getVectorWeight())
-					.addValue("maxDistance", settings.getMaxVectorDistance())
-					.addValue("margin", settings.getVectorMargin());
-			prepareVectorScan();
+					.addValue("vectorWeight", s.getVectorWeight())
+					.addValue("maxDistance", s.getMaxVectorDistance())
+					.addValue("margin", s.getVectorMargin());
+			prepareVectorScan(s);
 		}
 		if (trigram) {
 			params.addValue("trigramText", matching.trigramText())
-					.addValue("trigramWeight", settings.getTrigramWeight());
+					.addValue("trigramWeight", s.getTrigramWeight());
 		}
-		return fetchPage(fusedSql(tsquery, queryVector != null, trigram), params, page, size);
+		String sql = fusedSql(tsquery, queryVector != null, trigram);
+		return stage("retrieve").record(() -> fetchPage(sql, params, page, size));
 	}
 
 	/**
@@ -338,12 +379,12 @@ public class CatalogueSearchService {
 	}
 
 	/** The department to boost, when the boost is on and the classifier is sure enough. */
-	private Integer predictedCategory(ParsedQuery parsed) {
-		if (settings.getCategoryBoost() <= 0 || parsed.predicted().isEmpty()) {
+	private Integer predictedCategory(ParsedQuery parsed, SearchProperties s) {
+		if (s.getCategoryBoost() <= 0 || parsed.predicted().isEmpty()) {
 			return null;
 		}
 		var best = parsed.predicted().get(0);
-		return best.probability() >= settings.getCategoryMinProbability() ? best.categoryId() : null;
+		return best.probability() >= s.getCategoryMinProbability() ? best.categoryId() : null;
 	}
 
 	private boolean anyProductMatches(String tsquery, MapSqlParameterSource params) {
@@ -405,7 +446,7 @@ public class CatalogueSearchService {
 	 * by ranking on the distance itself. Older pgvector has no such switch, so
 	 * the candidate list is widened instead.
 	 */
-	private void prepareVectorScan() {
+	private void prepareVectorScan(SearchProperties s) {
 		if (iterativeScan == null) {
 			String version = jdbc.getJdbcTemplate().queryForObject(
 					"SELECT extversion FROM pg_extension WHERE extname = 'vector'", String.class);
@@ -417,7 +458,7 @@ public class CatalogueSearchService {
 			jdbc.getJdbcTemplate().execute("SET LOCAL hnsw.iterative_scan = relaxed_order");
 		} else {
 			jdbc.getJdbcTemplate().execute("SET LOCAL hnsw.ef_search = " + Math.max(EF_SEARCH,
-					Math.min(1000, settings.getCandidatePool() * 4)));
+					Math.min(1000, s.getCandidatePool() * 4)));
 		}
 	}
 

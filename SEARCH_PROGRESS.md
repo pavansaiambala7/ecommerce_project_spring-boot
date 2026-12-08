@@ -17,8 +17,8 @@ Search lives in `product-service` (the microservices split is done). Branch: `se
 | 5. Retrieval | done |
 | 6. Ranking | done |
 | 7. Autocomplete | done |
-| 8. Personalisation | not started |
-| 9. Online measurement | not started |
+| 8. Personalisation | not started (after 9: it needs 9's events) |
+| 9. Online measurement | done |
 | 10. Documentation | not started |
 
 ## Phase 1: evaluation harness
@@ -175,11 +175,15 @@ returns a `ParsedQuery` with every rule that fired (logged at debug).
   `app.search.popular-min-searches` (5) times and the last search found something. Anything that
   looks like an email, phone or card number is never recorded. Note: 5 searches can be one person
   searching five times; Phase 9's per-session events could raise this to distinct sessions.
-- **Recent searches:** per signed-in user in Redis (8 kept, 90 days), recorded on the first page
-  of a search. `GET /api/search/recent`, `DELETE /api/search/recent` (signed-in only); the search
-  box shows them when focused while empty, with "Clear recent searches". Anonymous shoppers get
-  none on purpose: a shared computer would show one person's searches to the next. Product
-  searches now send the token when there is one, so recent searches can be recorded.
+- **Recent searches:** per signed-in user in Redis (8 kept, 90 days). `GET`, `POST` and `DELETE
+  /api/search/recent` (signed-in only); the search box shows them when focused while empty, with
+  "Clear recent searches". Anonymous shoppers get none on purpose: a shared computer would show one
+  person's searches to the next. **Correction (found in Phase 9):** as first committed they were
+  recorded inside the product search, which is a public path that never reads a token
+  (`PublicPathBearerTokenResolver`, so an expired token cannot break browsing) - so nothing was
+  ever recorded, and the token the storefront was changed to send was ignored. The storefront now
+  posts the search to `POST /api/search/recent` after a signed-in shopper's search, and product
+  searches no longer send the token.
 - **Department context:** `search_term_category` (words of product names per department),
   rebuilt with the suggestions; `/api/products/suggest?categoryId=` ranks that department's words
   (and its sub-departments') first. The search box sends the dropdown's department, or the one
@@ -187,6 +191,38 @@ returns a `ParsedQuery` with every rule that fired (logged at debug).
 - **Typo-tolerant prefixes:** already there (trigram fallback from 4 letters); kept.
 - Debounce stays 150 ms; the client cache is now keyed by department too.
 - Speed: p95 3.2 ms (2.8 ms in a department) at 50,000 products, target 30 ms.
+
+## Phase 9: online measurement (done before Phase 8)
+
+Phase 8's personalisation needs to know what each shopper clicked and bought; this phase records
+it, so it went first.
+
+- `search_event`: one row per search (written by the server) and per click, add to cart and
+  checkout (sent by the storefront), with the search's id, the A/B arm, the browser's random
+  session id, and the user id when signed in. Deleted after 180 days, nightly at 03:30.
+- Every text search's response carries `searchId` (optional field). The storefront remembers, per
+  tab, which search led to which product, so an add to cart on the product page and a checkout
+  are credited to that search.
+- `POST /api/search/events`: batched (at most 50 per request), open to anonymous shoppers, but a
+  token sent is read (it is deliberately not one of the public paths) so signed-in events carry
+  the user. Rate-limited by the gateway; events whose search id is not a recorded search are
+  dropped, so made-up clicks cannot move the rates. The storefront sends every 3 s and on page
+  hide, best effort.
+- Writes are batched from memory every 2 s, bounded at 50,000 queued (`search.events.dropped`
+  counts overflow).
+- Micrometer: `search.stage` timers (understand, embed, retrieve, total, with p50/p95), counters
+  `search.requests`, `search.zero_results`, `search.corrections`, `search.events.client`,
+  `search.events.dropped`. Not exported anywhere yet: actuator only exposes `health`.
+- Admin **Search health** page (`/admin/search`, `GET /api/admin/search/health?hours=`): per A/B
+  arm, searches, zero-result, correction, click-through, add-to-cart and checkout rates (per
+  search), server p50/p95; and the 20 queries that most often found nothing.
+- **A/B:** `app.search.experiment.name`, `.treatment-percent`, `.treatment.<setting>=<value>`
+  (any SearchProperties setting). Off when no name is set. The arm is a hash of experiment name
+  and session id, so a shopper keeps their arm; the treatment runs on a copy of the settings.
+  Assigned by session, not account: the search path never sees the account (see above).
+- Raw queries are stored in `search_event` for 180 days. They can contain whatever a shopper
+  typed, including personal details, unlike the popular-search table, which filters them; this is
+  covered by the retention, and is worth stating in the privacy policy.
 
 ## Questions for the owner
 

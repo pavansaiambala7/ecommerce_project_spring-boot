@@ -23,6 +23,7 @@ import ProductImage from '../components/ProductImage';
 import { Stars } from '../components/ProductCard';
 import { browseLink, findInTree, useCategoryTree } from '../hooks/useCatalog';
 import { formatPrice } from '../utils/format';
+import { trackAddToCart } from '../api/searchEvents';
 
 export default function ProductDetailPage() {
   const { id } = useParams();
@@ -57,6 +58,8 @@ export default function ProductDetailPage() {
       return;
     }
     await addItem(product.id, quantity);
+    // Credited to the search that led here, if one did (this tab only).
+    trackAddToCart(product.id);
     if (goToCart) navigate('/cart');
   }
 

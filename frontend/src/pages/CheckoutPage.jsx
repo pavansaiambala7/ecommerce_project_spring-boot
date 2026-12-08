@@ -23,6 +23,7 @@ import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { formatPrice } from '../utils/format';
 import { loadRazorpay } from '../utils/razorpay';
+import { trackCheckout } from '../api/searchEvents';
 
 /** A fresh key per attempt, so a retry after a failure is genuinely a new attempt. */
 function newIdempotencyKey() {
@@ -176,6 +177,8 @@ export default function CheckoutPage() {
       // One key for this attempt. A double-click or a retried request reaches
       // the server with the same key and produces the same single order.
       const order = await checkout(newIdempotencyKey(), selected.id);
+      // Items a search led to count as that search's checkouts.
+      trackCheckout(cart.items.map((item) => item.productId));
 
       const payment =
         method === 'COD'

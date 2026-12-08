@@ -13,6 +13,7 @@ import CloudUploadOutlinedIcon from '@mui/icons-material/CloudUploadOutlined';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
 import PeopleOutlineIcon from '@mui/icons-material/PeopleOutline';
+import ManageSearchIcon from '@mui/icons-material/ManageSearch';
 import { useAuth } from '../../context/AuthContext';
 
 const LINKS = [
@@ -21,6 +22,7 @@ const LINKS = [
   { to: '/admin/catalogue', label: 'Catalogue import', icon: <CloudUploadOutlinedIcon /> },
   { to: '/admin/categories', label: 'Departments', icon: <CategoryOutlinedIcon /> },
   { to: '/admin/customers', label: 'Customers', icon: <PeopleOutlineIcon /> },
+  { to: '/admin/search', label: 'Search health', icon: <ManageSearchIcon /> },
 ];
 
 /**

@@ -60,7 +60,13 @@ class ProductApiControllerTest {
     private com.shopkart.product.search.suggest.SearchQueryLog queryLog;
 
     @MockBean
-    private com.shopkart.product.search.suggest.RecentSearches recentSearches;
+    private com.shopkart.product.search.events.SearchEventService searchEvents;
+
+    @MockBean
+    private com.shopkart.product.search.events.SearchExperiment experiment;
+
+    @MockBean
+    private com.shopkart.product.search.SearchProperties searchSettings;
 
     @Test
     void suggest_shouldReturnCompletionsForTheTypedPrefix() throws Exception {

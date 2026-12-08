@@ -23,6 +23,7 @@ import AdminProducts from './pages/admin/AdminProducts';
 import AdminCatalogue from './pages/admin/AdminCatalogue';
 import AdminCategories from './pages/admin/AdminCategories';
 import AdminCustomers from './pages/admin/AdminCustomers';
+import AdminSearchHealth from './pages/admin/AdminSearchHealth';
 import { useAuth } from './context/AuthContext';
 
 /** Older browse URLs; keep bookmarks working. */
@@ -93,6 +94,7 @@ export default function App() {
             <Route path="catalogue" element={<AdminCatalogue />} />
             <Route path="categories" element={<AdminCategories />} />
             <Route path="customers" element={<AdminCustomers />} />
+            <Route path="search" element={<AdminSearchHealth />} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

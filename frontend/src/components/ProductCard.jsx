@@ -34,7 +34,11 @@ export function Stars({ rating, count, size = 'small' }) {
   );
 }
 
-export default function ProductCard({ product }) {
+/**
+ * @param onOpen called when the product is opened (search results report it as a click)
+ * @param onAdd  called after it is added to the cart
+ */
+export default function ProductCard({ product, onOpen, onAdd }) {
   const { addItem, busy } = useCart();
   const { isAuthenticated } = useAuth();
   const navigate = useNavigate();
@@ -46,7 +50,7 @@ export default function ProductCard({ product }) {
       navigate('/login');
       return;
     }
-    addItem(product.id, 1);
+    addItem(product.id, 1).then(() => onAdd?.());
   }
 
   return (
@@ -54,6 +58,7 @@ export default function ProductCard({ product }) {
       <Box
         component={RouterLink}
         to={`/product/${product.id}`}
+        onClick={() => onOpen?.()}
         sx={{ display: 'block', height: 200, p: 2, bgcolor: 'common.white', textDecoration: 'none' }}
       >
         <ProductImage src={product.image} alt={product.name} />
@@ -68,6 +73,7 @@ export default function ProductCard({ product }) {
         <Link
           component={RouterLink}
           to={`/product/${product.id}`}
+          onClick={() => onOpen?.()}
           underline="hover"
           color="text.primary"
           className="clamp-2"

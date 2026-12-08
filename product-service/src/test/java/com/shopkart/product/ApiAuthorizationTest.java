@@ -166,8 +166,31 @@ class ApiAuthorizationTest extends PostgresTestBase {
 	void anonymous_hasNoRecentSearches() throws Exception {
 		mockMvc.perform(get("/api/search/recent"))
 				.andExpect(status().isUnauthorized());
+		mockMvc.perform(post("/api/search/recent").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"q\":\"x\"}"))
+				.andExpect(status().isUnauthorized());
 		mockMvc.perform(delete("/api/search/recent"))
 				.andExpect(status().isUnauthorized());
+	}
+
+	@Test
+	void anonymous_mayReportWhatTheyDidWithSearchResults() throws Exception {
+		mockMvc.perform(post("/api/search/events").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"events\":[]}"))
+				.andExpect(status().isAccepted());
+	}
+
+	@Test
+	void anonymous_cannotSeeSearchHealth() throws Exception {
+		mockMvc.perform(get("/api/admin/search/health"))
+				.andExpect(status().isUnauthorized());
+	}
+
+	@Test
+	@WithMockAppUser(id = 2)
+	void user_cannotSeeSearchHealth() throws Exception {
+		mockMvc.perform(get("/api/admin/search/health"))
+				.andExpect(status().isForbidden());
 	}
 
 	@Test

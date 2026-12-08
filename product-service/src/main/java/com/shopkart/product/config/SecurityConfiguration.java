@@ -67,6 +67,11 @@ public class SecurityConfiguration {
 			.authorizeHttpRequests(requests -> requests
 				.requestMatchers(PUBLIC_PATHS).permitAll()
 
+				// What shoppers did with search results: anyone may report it, but
+				// unlike the public paths a token sent here is read, so a signed-in
+				// shopper's events carry their id (personalisation needs it).
+				.requestMatchers(HttpMethod.POST, "/api/search/events").permitAll()
+
 				// Order, calling as itself: product details and stock.
 				.requestMatchers("/internal/**").hasAuthority(TokenAuthentication.AUTHORITY_INTERNAL)
 

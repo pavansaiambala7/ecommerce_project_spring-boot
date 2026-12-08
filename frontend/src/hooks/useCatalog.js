@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api/client';
+import { searchSession } from '../api/searchEvents';
 
 /**
  * Loads once per page load and shares the promise, so the header, the
@@ -90,6 +91,9 @@ export function useProductSearch(params) {
       query.set(key, value);
     }
   });
+  // A text search carries the browser's random session id, which ties it to
+  // the clicks that follow and keeps the shopper in one A/B arm.
+  if (params.q) query.set('session', searchSession());
   const queryString = query.toString();
 
   useEffect(() => {
@@ -97,9 +101,7 @@ export function useProductSearch(params) {
     setLoading(true);
     setError(null);
     api
-      // Signed in, the token goes along so the search is kept in the shopper's
-      // own recent searches; the endpoint is public either way.
-      .get(`/api/products/search?${queryString}`, { retryOn401: false })
+      .get(`/api/products/search?${queryString}`, { auth: false })
       .then((data) => active && setPage(data))
       .catch((err) => active && setError(err))
       .finally(() => active && setLoading(false));

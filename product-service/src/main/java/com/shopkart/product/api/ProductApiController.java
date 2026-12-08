@@ -2,6 +2,7 @@ package com.shopkart.product.api;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.UUID;
 import java.util.Set;
 
 import org.springframework.data.domain.Page;
@@ -10,7 +11,6 @@ import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -21,9 +21,10 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.shopkart.product.ai.CatalogueSearchService;
-import com.shopkart.common.security.CurrentUser;
 import com.shopkart.product.catalogue.SuggestionService;
-import com.shopkart.product.search.suggest.RecentSearches;
+import com.shopkart.product.search.SearchProperties;
+import com.shopkart.product.search.events.SearchEventService;
+import com.shopkart.product.search.events.SearchExperiment;
 import com.shopkart.product.search.suggest.SearchQueryLog;
 import com.shopkart.common.api.ApiResponse;
 import com.shopkart.product.dto.CatalogueQuery;
@@ -53,17 +54,22 @@ public class ProductApiController {
     private final CatalogueSearchService catalogueSearchService;
     private final SuggestionService suggestionService;
     private final SearchQueryLog queryLog;
-    private final RecentSearches recentSearches;
+    private final SearchEventService searchEvents;
+    private final SearchExperiment experiment;
+    private final SearchProperties searchSettings;
 
     public ProductApiController(productService productService, categoryService categoryService,
             CatalogueSearchService catalogueSearchService, SuggestionService suggestionService,
-            SearchQueryLog queryLog, RecentSearches recentSearches) {
+            SearchQueryLog queryLog, SearchEventService searchEvents,
+            SearchExperiment experiment, SearchProperties searchSettings) {
         this.productService = productService;
         this.categoryService = categoryService;
         this.catalogueSearchService = catalogueSearchService;
         this.suggestionService = suggestionService;
         this.queryLog = queryLog;
-        this.recentSearches = recentSearches;
+        this.searchEvents = searchEvents;
+        this.experiment = experiment;
+        this.searchSettings = searchSettings;
     }
 
     /**
@@ -116,7 +122,7 @@ public class ProductApiController {
             @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "24") int size,
-            @AuthenticationPrincipal CurrentUser principal) {
+            @RequestParam(required = false) String session) {
 
         if (page < 0) {
             throw new BusinessRuleException("page must not be negative.");
@@ -143,16 +149,34 @@ public class ProductApiController {
         query.setPage(page);
         query.setSize(size);
 
-        CatalogueSearchService.Page result = catalogueSearchService.search(query);
-        // A new search, not paging through one: counted for popular searches
-        // and kept in the shopper's own recent searches.
-        if (q != null && !q.isBlank() && page == 0) {
-            queryLog.record(q, result.totalItems());
-            if (principal != null) {
-                recentSearches.record(principal.id(), q);
-            }
+        if (q == null || q.isBlank()) {
+            return ResponseEntity.ok(ApiResponse.success(catalogueSearchService.search(query)));
         }
-        return ResponseEntity.ok(ApiResponse.success(result));
+
+        // The browser's own random id, not a login. Anything longer than one is
+        // not one of ours and is ignored rather than stored.
+        if (session != null && (session.isBlank() || session.length() > 64)) {
+            session = null;
+        }
+        // The A/B arm follows the browser's session id. This path is public and
+        // never reads a token, so the shopper's account is not known here.
+        Integer userId = null;
+        String arm = experiment.assign(session);
+        long start = System.nanoTime();
+        CatalogueSearchService.Page result = catalogueSearchService.search(query,
+                experiment.settingsFor(arm, searchSettings));
+        int latencyMs = (int) ((System.nanoTime() - start) / 1_000_000);
+
+        UUID searchId = UUID.randomUUID();
+        searchEvents.search(searchId, userId, session, experiment.label(arm), q, result.totalItems(), latencyMs,
+                result.correctedQuery() != null);
+        // A new search, not paging through one: counted for popular searches.
+        // (Recent searches are recorded by the storefront through
+        // POST /api/search/recent: this path is public and never reads a token.)
+        if (page == 0) {
+            queryLog.record(q, result.totalItems());
+        }
+        return ResponseEntity.ok(ApiResponse.success(result.withSearchId(searchId.toString())));
     }
 
     /** Category counts and price range for the current filters, for the sidebar. */

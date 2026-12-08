@@ -205,3 +205,29 @@ CREATE TABLE IF NOT EXISTS search_term_category (
     hits        integer     NOT NULL,
     PRIMARY KEY (term, category_id)
 );
+
+-- What happened after a search, for measuring search online: the search
+-- itself (written by the server) and what the shopper did with its results -
+-- a click, an add to cart, a checkout - sent by the storefront with the
+-- search's id. Deleted after 180 days (SearchEventService). user_id is set
+-- only for a signed-in shopper; session_id is a random id the browser makes
+-- up, not a login. variant is the A/B arm the search ran in.
+CREATE TABLE IF NOT EXISTS search_event (
+    event_id     bigserial PRIMARY KEY,
+    search_id    uuid        NOT NULL,
+    type         varchar(16) NOT NULL,
+    user_id      integer,
+    session_id   varchar(64),
+    variant      varchar(32),
+    query        varchar(200),
+    results      bigint,
+    latency_ms   integer,
+    product_id   integer,
+    position     integer,
+    corrected    boolean,
+    created_at   timestamp   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_search_event_type CHECK (type IN ('search', 'click', 'add_to_cart', 'checkout'))
+);
+CREATE INDEX IF NOT EXISTS idx_search_event_created ON search_event (created_at);
+CREATE INDEX IF NOT EXISTS idx_search_event_search ON search_event (search_id);
+CREATE INDEX IF NOT EXISTS idx_search_event_user ON search_event (user_id, created_at) WHERE user_id IS NOT NULL;
